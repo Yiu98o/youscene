@@ -1189,6 +1189,8 @@ const server = http.createServer(async (req, res) => {
       const limit = Math.min(60, Number(url.searchParams.get('limit') || 30));
       // على الاستضافة المجانية القرص مؤقت: بنستبعد أي عنصر ملفّه اتمسح
       const alive = gallery.filter((g) => {
+        // العناصر المرفوعة على التخزين الدائم بتفضل "حيّة" حتى لو القرص المؤقت اتمسح
+        if (g.storageKey && storage.state.durable) return true;
         try { return fs.existsSync(path.join(OUT_DIR, path.basename(g.url))); } catch { return false; }
       });
       return sendJson(res, 200, { items: alive.slice(0, limit) });
