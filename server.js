@@ -1251,13 +1251,15 @@ const server = http.createServer(async (req, res) => {
           available,
           blockedReason: available
             ? null
-            : m.free
-              ? null
-              : FREE_MODE
-                ? 'FREE MODE'
-                : configured
-                  ? null
-                  : m.requiresKey || 'not configured',
+            : m.status === 'UNAVAILABLE'
+              ? 'unavailable (needs a GPU this host does not have)'
+              : m.status === 'NEEDS_VERIFICATION'
+                ? 'needs verification before it can be offered'
+                : FREE_MODE
+                  ? 'FREE MODE'
+                  : configured
+                    ? null
+                    : m.requiresKey || 'not configured',
         });
       });
       return sendJson(res, 200, {
