@@ -1038,7 +1038,7 @@ function storageInfo() {
     error: i.error,
     lastCheck: i.lastCheck,
     uploaded: i.uploaded,
-    note: i.driver === 's3'
+    note: i.durable
       ? (i.healthy === false
         ? 'التخزين الدائم مش شغّال: ' + (i.error || 'المخزن مش متاح')
         : 'تخزين دائم (S3-compatible) — الملفات بتفضل موجودة بعد إعادة التشغيل')

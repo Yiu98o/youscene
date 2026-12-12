@@ -724,7 +724,7 @@
       'nav.studio': 'Studio', 'nav.library': 'Library', 'nav.models': 'Video models', 'nav.settings': 'Settings',
       'tab.motion': 'Cinematic motion · Free', 'tab.image': 'Text to image · Free', 'tab.video': 'AI video · Advanced',
       'freeMode.on': 'FREE MODE on', 'freeMode.off': 'FREE MODE off',
-      'library.title': 'Library', 'library.sub': 'Everything generated on this server. Disk is ephemeral on the free tier, so durable storage still needs setup.',
+      'library.title': 'Library', 'library.sub': 'Everything you have generated. Clips are kept in durable storage, so they survive restarts.',
       'library.empty': 'No videos yet. Start in the studio.',
       'models.title': 'Video models', 'models.sub': 'Registry loaded from data/models.json — editable without a rebuild. Each model carries a status and a last-verified date.',
       'settings.title': 'Settings', 'settings.sub': 'System state: FREE MODE, storage, and the model registry.',
