@@ -281,12 +281,14 @@ async function pump() {
     job.result = await runJob(job);
     job.status = 'done';
     job.state = 'completed';
+    job.note = null;
     job.finishedAt = nowIso();
     addToGallery(job);
     log('done', job.type, job.id, job.result.url);
   } catch (err) {
     job.status = 'error';
     job.state = 'failed';
+    job.note = null;
     job.finishedAt = nowIso();
     job.error = {
       code: err.code || 'provider_error',
@@ -1404,6 +1406,14 @@ const server = http.createServer(async (req, res) => {
       const seed = Number.isFinite(Number(body.seed)) && Number(body.seed) > 0 ? Math.floor(Number(body.seed)) : null;
 
       // FREE MODE: ممنوع أي موديل مدفوع يوصل للمزوّد (بيتفحص قبل أي إرسال)
+      // قافل بالافتراض: أي provider مش معروف في السجل بيتقفل، مش بيعدّي
+      if (type === 'video' && !modelDef && FREE_MODE) {
+        return sendJson(res, 400, {
+          error: `الموديل «${String(body.provider || '').slice(0, 40)}» مش في سجل الموديلات، فمش هنبعته لمزوّد في FREE MODE.`,
+          code: 'unknown_provider',
+          hint: 'استخدم «حركة سينمائية» المجانية، أو اختار موديل ظاهر في صفحة موديلات الفيديو.',
+        });
+      }
       if (type === 'video' && modelDef && FREE_MODE && !modelDef.free) {
         const reg = registryById(modelDef.registryId);
         const why = reg && reg.costNote ? reg.costNote : { ar: 'موديل مدفوع', en: 'Paid model' };
