@@ -59,8 +59,10 @@
     return ((state.config && state.config.video && state.config.video.models) || []).filter((m) => !m.free);
   }
   function selectedVideoModel() {
+    const vids = videoModels();
     const id = el.videoProvider.value;
-    return videoModels().find((m) => m.id === id) || null;
+    // لو كل الموديلات معطّلة (مفيش مفاتيح) بنعرض أول واحد كمثال مع رسالة «محتاج مفتاح»
+    return vids.find((m) => m.id === id) || vids[0] || null;
   }
 
   const ASPECT_LABEL = { '1:1': 'مربع', '4:3': 'أفقي', '3:4': 'طولي', '16:9': 'عريض', '9:16': 'ستوري' };
