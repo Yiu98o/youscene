@@ -4,3 +4,5 @@ data/settings.json
 *.log
 .DS_Store
 ui.js
+generated/
+data/gallery.json
