@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
+const storage = require('./storage');
 
 // ─────────────────────────── env ───────────────────────────
 function loadEnv() {
@@ -200,7 +201,7 @@ function saveGallery() {
   }, 150);
 }
 
-function addToGallery(job) {
+async function addToGallery(job) {
   const r = job.result || {};
   const item = {
     id: job.id,
@@ -218,6 +219,24 @@ function addToGallery(job) {
     bytes: r.bytes || null,
     createdAt: nowIso(),
   };
+  // نسخة على التخزين الدائم (لو متظبط) — ومن غير ما نفشل الوظيفة لو الرفع وقع
+  if (storage.state.driver === 's3' && r.file) {
+    try {
+      const buf = await fs.promises.readFile(path.join(OUT_DIR, r.file));
+      const mime = r.type === 'video' ? 'video/mp4' : 'image/jpeg';
+      const remote = await storage.put(r.file, buf, mime);
+      item.remoteUrl = remote;
+      item.storedOn = 's3';
+      if (remote) item.url = remote;
+    } catch (err) {
+      item.remoteUrl = null;
+      item.storedOn = 'disk-only';
+      item.storageError = err.message;
+      log('storage-error', job.id, err.code || '', err.message);
+    }
+  } else {
+    item.storedOn = 'disk';
+  }
   gallery.unshift(item);
   gallery = gallery.slice(0, 200);
   saveGallery();
@@ -283,7 +302,7 @@ async function pump() {
     job.state = 'completed';
     job.note = null;
     job.finishedAt = nowIso();
-    addToGallery(job);
+    await addToGallery(job);
     log('done', job.type, job.id, job.result.url);
   } catch (err) {
     job.status = 'error';
@@ -910,7 +929,7 @@ function safeJoin(base, rel) {
 const CONFIG_PUBLIC = () => ({
   name: 'OpenVideo Studio',
   freeMode: FREE_MODE,
-  storage: STORAGE,
+  storage: storageInfo(),
   registry: {
     endpoint: '/api/registry',
     count: registry.models.length,
@@ -1001,15 +1020,24 @@ function registryById(id) {
   return registry.models.find((m) => m.id === id) || null;
 }
 
-// ── التخزين: قرص السيرفر دلوقتي (مؤقت على Render المجاني) — R2 لسه محتاج مفاتيح ──
-const STORAGE = {
-  driver: process.env.S3_BUCKET ? 's3' : 'disk',
-  durable: false,
-  note: process.env.S3_BUCKET
-    ? 'S3/R2 متظبط في env بس السواق ده لسه مش متأكد منه (محتاج اختبار حقيقي)'
-    : 'قرص السيرفر المؤقت — بيتفضى مع النوم/إعادة النشر على خطة Render المجانية',
-  planned: 'Cloudflare R2 (free: 10GB storage, 1M Class A + 10M Class B ops/month, no egress fee)',
-};
+// ── التخزين: أي مخزن متوافق مع S3 (R2 / Supabase) من متغيرات البيئة، وإلا القرص المؤقت ──
+function storageInfo() {
+  const i = storage.info();
+  return {
+    driver: i.driver,
+    durable: i.durable,
+    bucket: i.bucket,
+    healthy: i.healthy,
+    error: i.error,
+    lastCheck: i.lastCheck,
+    uploaded: i.uploaded,
+    note: i.driver === 's3'
+      ? (i.healthy === false
+        ? 'التخزين الدائم مش شغّال: ' + (i.error || 'المخزن مش متاح')
+        : 'تخزين دائم (S3-compatible) — الملفات بتفضل موجودة بعد إعادة التشغيل')
+      : 'قرص السيرفر المؤقت — بيتفضى مع النوم/إعادة النشر على خطة Render المجانية',
+  };
+}
 
 // ── مزوّدو الفيديو: الحركة المحلية مجانية، والباقي اختياري وبمفتاح ──
 // كل موديل بيتفعّل بس لو مفتاحه موجود (أو FAL_KEY للموديلات المستضافة على fal).
@@ -1269,7 +1297,7 @@ const server = http.createServer(async (req, res) => {
         updatedAt: registry.updatedAt,
         statusVocabulary: registry.statusVocabulary,
         freeMode: FREE_MODE,
-        storage: STORAGE,
+        storage: storageInfo(),
         models,
       });
     }
@@ -1405,6 +1433,15 @@ const server = http.createServer(async (req, res) => {
 
       const seed = Number.isFinite(Number(body.seed)) && Number(body.seed) > 0 ? Math.floor(Number(body.seed)) : null;
 
+      // التخزين الدائم لو متظبط وواقع: نفشل بوضوح بدل ما نرجع للقرص المؤقت في السر
+      if (storage.state.driver === 's3' && storage.state.healthy === false) {
+        return sendJson(res, 503, {
+          error: 'التخزين الدائم مش متاح دلوقتي، فمش هنسجّل الفيديو في مكان بيتمسح. ' + (storage.state.error || ''),
+          code: 'storage_unavailable',
+          hint: 'راجع إعدادات S3 في متغيرات البيئة (endpoint / bucket / keys) أو شيل STORAGE_DRIVER=s3 مؤقتًا.',
+        });
+      }
+
       // FREE MODE: ممنوع أي موديل مدفوع يوصل للمزوّد (بيتفحص قبل أي إرسال)
       // قافل بالافتراض: أي provider مش معروف في السجل بيتقفل، مش بيعدّي
       if (type === 'video' && !modelDef && FREE_MODE) {
@@ -1480,6 +1517,15 @@ server.listen(PORT, HOST, () => {
   log(`You Scene → http://localhost:${PORT}`);
   log(`images: pollinations (free, no key)${ENV.pollinationsToken ? ' [token]' : ` · ${Math.round(FREE_IMAGE_INTERVAL_MS / 1000)}s between images`}`);
   log(`video providers: replicate=${Boolean(ENV.replicateToken)} fal=${Boolean(ENV.falKey)} local-ffmpeg=${Boolean(ffmpegBin())}`);
+  log(`storage: driver=${storage.state.driver} bucket=${storage.state.bucket || '-'}`);
+  if (storage.state.driver === 's3') {
+    storage.check().then((st) => {
+      if (st.healthy) log('storage: دائم وشغّال ✓');
+      else log('storage: مش متاح ✗', st.error || '');
+    });
+    // فحص دوري كل 10 دقايق، عشان الموقع يبان مكسور بوضوح لو المخزن وقع
+    setInterval(() => storage.check().catch(() => {}), 10 * 60 * 1000).unref();
+  }
 });
 
 process.on('SIGINT', () => { log('bye'); process.exit(0); });

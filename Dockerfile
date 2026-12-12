@@ -4,6 +4,7 @@ RUN apk add --no-cache ffmpeg
 WORKDIR /app
 COPY package.json ./
 COPY server.js ./
+COPY storage.js ./
 COPY public ./public
 COPY data ./data
 RUN mkdir -p generated data
