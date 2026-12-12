@@ -563,6 +563,18 @@ async function wavespeedQuote(modelId, input) {
   }
 }
 
+/** رسالة مفهومة للمستخدم بدل نص المزوّد الخام */
+function humanProviderError(raw, label) {
+  const text = String(raw || '');
+  if (/insufficient|not enough|credit|balance|top up|topup|quota|payment required|402/i.test(text)) {
+    return `رصيد ${label} على WaveSpeed خلص، فالموديلات المدفوعة مش هتشتغل لحد ما يتم شحن الرصيد. الحركة السينمائية المجانية شغّالة عادي من غير أي مفتاح.`;
+  }
+  if (/unauthor|invalid api key|401/i.test(text)) {
+    return `مفتاح WaveSpeed مرفوض (${label}). راجع المفتاح في إعدادات Render.`;
+  }
+  return `WaveSpeed (${label}): ${text.slice(0, 200)}`;
+}
+
 /** WaveSpeed: مزوّد واحد لـ MiniMax H3 / Kling 4.0 / Seedance 2.5 (Bearer WAVESPEED_API_KEY) */
 async function wavespeedVideo(job, def) {
   const key = wavespeedKey();
@@ -599,7 +611,7 @@ async function wavespeedVideo(job, def) {
   const task = body && body.data;
   if (!submit.ok || !task || !task.id) {
     const msg = (body && (body.message || (body.data && body.data.error))) || `HTTP ${submit.status}`;
-    throw new ProviderError(`WaveSpeed (${def.label}): ${String(msg).slice(0, 200)}`, 'wavespeed_error');
+    throw new ProviderError(humanProviderError(msg, def.label), 'wavespeed_error');
   }
   job.note = `WaveSpeed (${def.label}) بيولّد الفيديو…`;
   const resultUrl = (task.urls && task.urls.get) || `https://api.wavespeed.ai/api/v3/predictions/${task.id}/result`;
@@ -620,7 +632,7 @@ async function wavespeedVideo(job, def) {
     }
     if (['failed', 'cancelled', 'timeout', 'deleted'].includes(d.status)) {
       const em = d.error || d.message || 'فشل التوليد';
-      throw new ProviderError(`WaveSpeed (${def.label}): ${String(em).slice(0, 200)}`, 'wavespeed_failed');
+      throw new ProviderError(humanProviderError(em, def.label), 'wavespeed_failed');
     }
   }
   throw new ProviderError(`WaveSpeed (${def.label}) أخد وقت أطول من المسموح (${lastStatus})`, 'timeout');
