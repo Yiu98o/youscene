@@ -40,6 +40,7 @@
     dzProgress: $('#dzProgress span'),
     uploadMotion: $('#uploadMotion'),
     recentList: $('#recentList'),
+    keyNote: $('#keyNote'),
   };
 
   const state = {
@@ -53,6 +54,14 @@
     uploading: false,
     maxUploadMB: 10,
   };
+
+  function videoModels() {
+    return ((state.config && state.config.video && state.config.video.models) || []).filter((m) => !m.free);
+  }
+  function selectedVideoModel() {
+    const id = el.videoProvider.value;
+    return videoModels().find((m) => m.id === id) || null;
+  }
 
   const ASPECT_LABEL = { '1:1': 'مربع', '4:3': 'أفقي', '3:4': 'طولي', '16:9': 'عريض', '9:16': 'ستوري' };
   const VIDEO_LABEL = { replicate: 'Replicate', fal: 'fal.ai' };
@@ -81,9 +90,7 @@
     const cfg = state.config;
 
     // provider pill — أول حاجة لازم تبان: مجاني وبدون مفتاح
-    const paidReady = ((cfg.video && cfg.video.providers) || []).filter(
-      (p) => p.configured && p.id !== 'motion'
-    ).length;
+    const paidReady = ((cfg.video && cfg.video.models) || []).filter((m) => !m.free && m.configured).length;
     el.pill.querySelector('span').textContent = paidReady
       ? `مجاني · + ${paidReady} مزوّد اختياري`
       : 'مجاني · بدون مفتاح';
@@ -112,14 +119,19 @@
       el.model.appendChild(o);
     });
 
-    // video providers
+    // موديلات الفيديو (كلها اختيارية وبمفتاح)
     el.videoProvider.innerHTML = '';
-    (cfg.video.providers || []).forEach((p) => {
+    const vids = videoModels();
+    vids.forEach((m) => {
       const o = document.createElement('option');
-      o.value = p.id;
-      o.textContent = p.configured ? `${p.label} · جاهز` : `${p.label} · محتاج مفتاح`;
+      o.value = m.id;
+      o.textContent = `${m.label} · ${m.configured ? 'جاهز' : 'محتاج مفتاح'}`;
+      o.disabled = !m.configured;
       el.videoProvider.appendChild(o);
     });
+    const firstReady = vids.find((m) => m.configured);
+    if (firstReady) el.videoProvider.value = firstReady.id;
+    el.videoProvider.addEventListener('change', renderMode);
 
     if (cfg.upload) {
       state.maxUploadMB = cfg.upload.maxMB || 10;
@@ -161,16 +173,21 @@
       el.generate.disabled = false;
       el.generate.querySelector('.label').textContent = hasUpload ? 'حركة على الصورة' : 'ولّد مشهد';
     } else {
-      const configured = ((state.config && state.config.video.providers) || []).filter(
-        (p) => p.configured && p.id !== 'motion'
-      );
-      el.hint.textContent = configured.length
-        ? hasUpload
-          ? 'المزوّد بياخد الصورة المرفوعة كأول فريم (image-to-video) ويحرّكها حسب البرومبت.'
-          : 'الفيديو بالذكاء الاصطناعي بيشتغل على المزوّد اللي مفتاحه متظبط في .env — ده اختياري تمامًا.'
-        : 'ده اختياري ومش مطلوب: محتاج مفتاح مزوّد مدفوع. كل حاجة تانية مجانية وشغّالة من غير أي مفتاح — استخدم «حركة سينمائية» أو «صورة من نص».';
-      el.generate.disabled = !configured.length;
-      el.generate.querySelector('.label').textContent = configured.length ? 'ولّد فيديو' : 'محتاج مفتاح (اختياري)';
+      const sel = selectedVideoModel();
+      const ok = Boolean(sel && sel.configured);
+      el.hint.textContent = !sel
+        ? 'مفيش موديلات فيديو متاحة. كل حاجة مجانية شغّالة من غير مفتاح — استخدم «حركة سينمائية».'
+        : ok
+          ? hasUpload
+            ? `${sel.label} بياخد الصورة المرفوعة كأول فريم (image-to-video) ويحرّكها حسب البرومبت.`
+            : `${sel.label} جاهز بمفتاحه. ده اختياري — الحركة السينمائية المجانية موجودة في تاب تاني.`
+          : `${sel.label} محتاج مفتاح (${sel.keyName || 'API key'}). ده اختياري تمامًا ومش مطلوب — «حركة سينمائية» المجانية شغّالة من غير أي مفتاح.`;
+      if (el.keyNote) {
+        el.keyNote.hidden = ok || !sel;
+        el.keyNote.textContent = !ok && sel ? `محتاج مفتاح ${sel.keyName || 'API key'} — اختياري` : '';
+      }
+      el.generate.disabled = !ok;
+      el.generate.querySelector('.label').textContent = ok ? 'ولّد فيديو' : 'محتاج مفتاح (اختياري)';
     }
   }
 
@@ -212,7 +229,16 @@
       seed: el.seed.value ? Number(el.seed.value) : null,
       duration: 5,
     };
-    if (state.mode === 'video') body.provider = el.videoProvider.value;
+    if (state.mode === 'video') {
+      const sel = selectedVideoModel();
+      if (!sel || !sel.configured) {
+        toast('الموديل ده محتاج مفتاح — اختار «حركة سينمائية» المجانية بدلًا منه');
+        state.busy = false;
+        el.generate.disabled = false;
+        return;
+      }
+      body.provider = el.videoProvider.value;
+    }
     if (state.upload) body.sourceId = state.upload.id;
 
     state.busy = true;

@@ -491,6 +491,40 @@ async function replicateVideo(job) {
   throw new ProviderError('Replicate أخد وقت أطول من المسموح', 'timeout');
 }
 
+async function falQueue({ key, model, input, job, label }) {
+  const name = label || 'fal.ai';
+  const submit = await fetch(`https://queue.fal.run/${model}`, {
+    method: 'POST',
+    headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+    signal: AbortSignal.timeout(60000),
+  });
+  const s = await submit.json().catch(() => ({}));
+  if (!submit.ok || !s.request_id) {
+    throw new ProviderError(`${name}: ${submit.status} ${(s && s.detail) || 'خطأ في إنشاء المهمة'}`, 'fal_error');
+  }
+  const statusUrl = s.status_url || `https://queue.fal.run/${model}/requests/${s.request_id}/status`;
+  const responseUrl = s.response_url || `https://queue.fal.run/${model}/requests/${s.request_id}`;
+  job.note = `${name} بيولّد الفيديو…`;
+  const deadline = Date.now() + VIDEO_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    await sleep(4000);
+    const r = await fetch(statusUrl, { headers: { Authorization: `Key ${key}` }, signal: AbortSignal.timeout(30000) });
+    const st = await r.json().catch(() => ({}));
+    if (st.status === 'COMPLETED') {
+      const rr = await fetch(responseUrl, { headers: { Authorization: `Key ${key}` }, signal: AbortSignal.timeout(30000) });
+      const out = await rr.json().catch(() => ({}));
+      const video = (out.video && (out.video.url || out.video)) || (out.videos && out.videos[0] && out.videos[0].url);
+      if (!video) throw new ProviderError(`${name} رجّع نتيجة من غير رابط فيديو`, 'fal_empty');
+      return saveRemoteVideo(video, job, { model, provider: 'fal' });
+    }
+    if (st.status === 'FAILED' || st.status === 'ERROR') {
+      throw new ProviderError(`${name}: فشل التوليد`, 'fal_failed');
+    }
+  }
+  throw new ProviderError(`${name} أخد وقت أطول من المسموح`, 'timeout');
+}
+
 async function falVideo(job) {
   const key = ENV.falKey;
   const img = job.sourceImage && job.sourceImage.publicUrl;
@@ -501,36 +535,24 @@ async function falVideo(job) {
     if (/text-to-video/.test(model)) model = model.replace('text-to-video', 'image-to-video');
     input.image_url = img;
   }
-  const submit = await fetch(`https://queue.fal.run/${model}`, {
-    method: 'POST',
-    headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-    signal: AbortSignal.timeout(60000),
-  });
-  const s = await submit.json().catch(() => ({}));
-  if (!submit.ok || !s.request_id) {
-    throw new ProviderError(`fal.ai: ${submit.status} ${(s && s.detail) || 'خطأ في إنشاء المهمة'}`, 'fal_error');
+  return falQueue({ key, model, input, job, label: 'fal.ai' });
+}
+
+/** موديل فيديو باسمه (Kling 4 / Seedance 1.5 / LTX 2 / MiniMax H3) — بيتفعّل بمفتاحه بس */
+async function falModelVideo(job, def) {
+  const key = modelKey(def);
+  if (!key) {
+    throw new ProviderError(
+      `مفتاح ${def.label} مش متظبط. الموديل ده اختياري — ضيف ${def.keyEnv}${def.host === 'fal' ? ' أو FAL_KEY' : ''} في إعدادات Render. المسار المجاني (حركة سينمائية) شغّال من غير أي مفتاح.`,
+      'no_key'
+    );
   }
-  const statusUrl = s.status_url || `https://queue.fal.run/${model}/requests/${s.request_id}/status`;
-  const responseUrl = s.response_url || `https://queue.fal.run/${model}/requests/${s.request_id}`;
-  job.note = 'fal.ai بيولّد الفيديو…';
-  const deadline = Date.now() + VIDEO_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    await sleep(4000);
-    const r = await fetch(statusUrl, { headers: { Authorization: `Key ${key}` }, signal: AbortSignal.timeout(30000) });
-    const st = await r.json().catch(() => ({}));
-    if (st.status === 'COMPLETED') {
-      const rr = await fetch(responseUrl, { headers: { Authorization: `Key ${key}` }, signal: AbortSignal.timeout(30000) });
-      const out = await rr.json().catch(() => ({}));
-      const video = (out.video && (out.video.url || out.video)) || (out.videos && out.videos[0] && out.videos[0].url);
-      if (!video) throw new ProviderError('fal.ai رجّع نتيجة من غير رابط فيديو', 'fal_empty');
-      return saveRemoteVideo(video, job, { model, provider: 'fal' });
-    }
-    if (st.status === 'FAILED' || st.status === 'ERROR') {
-      throw new ProviderError('fal.ai: فشل التوليد', 'fal_failed');
-    }
-  }
-  throw new ProviderError('fal.ai أخد وقت أطول من المسموح', 'timeout');
+  const withImage = Boolean(job.sourceImage && job.sourceImage.publicUrl);
+  const model = modelEndpoint(def, withImage);
+  if (!model) throw new ProviderError(`مفيش endpoint متظبط لـ${def.label}`, 'config_error');
+  const input = { prompt: job.prompt };
+  if (withImage) input.image_url = job.sourceImage.publicUrl;
+  return falQueue({ key, model, input, job, label: def.label });
 }
 
 async function saveRemoteVideo(url, job, meta) {
@@ -608,16 +630,18 @@ async function runJob(job) {
   }
 
   if (job.type === 'video') {
-    const provider = job.provider || (ENV.replicateToken ? 'replicate' : ENV.falKey ? 'fal' : '');
+    const def = modelById(job.provider);
+    if (def && def.host === 'fal' && def.id !== 'fal') return await falModelVideo(job, def);
+    const provider = (def && def.host) || job.provider || (ENV.replicateToken ? 'replicate' : ENV.falKey ? 'fal' : '');
     if (provider === 'replicate') {
-      if (!ENV.replicateToken) throw new ProviderError('مفتاح Replicate مش متظبط. حطه في ملف .env', 'no_key');
+      if (!ENV.replicateToken) throw new ProviderError('مفتاح Replicate مش متظبط — ده اختياري. المسار المجاني (حركة سينمائية) شغّال من غير أي مفتاح.', 'no_key');
       return await replicateVideo(job);
     }
     if (provider === 'fal') {
-      if (!ENV.falKey) throw new ProviderError('مفتاح fal.ai مش متظبط. حطه في ملف .env', 'no_key');
+      if (!ENV.falKey) throw new ProviderError('مفتاح fal.ai مش متظبط — ده اختياري. المسار المجاني (حركة سينمائية) شغّال من غير أي مفتاح.', 'no_key');
       return await falVideo(job);
     }
-    throw new ProviderError('مفيش مزوّد فيديو متظبط. ضيف مفتاح Replicate أو fal.ai في .env، أو استخدم "حركة سينمائية" المحلية.', 'no_key');
+    throw new ProviderError('مفيش مزوّد فيديو متظبط. ده اختياري تمامًا — استخدم «حركة سينمائية» المجانية من غير أي مفتاح.', 'no_key');
   }
 
   if (job.type === 'motion') {
@@ -778,6 +802,16 @@ const CONFIG_PUBLIC = () => ({
     models: ENV.hfToken ? ['sana', 'flux', ENV.hfImageModel] : ['sana'],
   },
   video: {
+    models: VIDEO_MODELS.map((m) => ({
+      id: m.id,
+      label: m.label,
+      free: Boolean(m.free),
+      configured: m.free ? Boolean(ffmpegBin()) : Boolean(modelKey(m)),
+      keyName: m.keyEnv || null,
+      note: m.free
+        ? 'مجاني — ffmpeg محلي بدون أي مفتاح'
+        : `اختياري — محتاج مفتاح ${m.keyEnv}${m.host === 'fal' && m.keyEnv !== 'FAL_KEY' ? ' أو FAL_KEY' : ''}`,
+    })),
     providers: [
       { id: 'replicate', label: 'Replicate', configured: Boolean(ENV.replicateToken), model: ENV.replicateVideoModel },
       { id: 'fal', label: 'fal.ai', configured: Boolean(ENV.falKey), model: ENV.falVideoModel },
@@ -786,6 +820,80 @@ const CONFIG_PUBLIC = () => ({
   },
   aspects: Object.keys(ASPECTS),
 });
+
+// ── مزوّدو الفيديو: الحركة المحلية مجانية، والباقي اختياري وبمفتاح ──
+// كل موديل بيتفعّل بس لو مفتاحه موجود (أو FAL_KEY للموديلات المستضافة على fal).
+const VIDEO_MODELS = [
+  { id: 'motion', label: 'حركة سينمائية (مجانية)', host: 'local', free: true },
+  {
+    id: 'kling',
+    label: 'Kling 4',
+    host: 'fal',
+    keyEnv: 'KLING_API_KEY',
+    t2v: 'kling/v4/text-to-video',
+    i2v: 'kling/v4/image-to-video',
+  },
+  {
+    id: 'seedance',
+    label: 'Seedance 1.5',
+    host: 'fal',
+    keyEnv: 'SEEDANCE_API_KEY',
+    t2v: 'fal-ai/bytedance/seedance/v1.5/pro/text-to-video',
+    i2v: 'fal-ai/bytedance/seedance/v1.5/pro/image-to-video',
+  },
+  {
+    id: 'ltx',
+    label: 'LTX 2',
+    host: 'fal',
+    keyEnv: 'LTX_API_KEY',
+    t2v: 'fal-ai/ltx-2-19b/text-to-video',
+    i2v: 'fal-ai/ltx-2-19b/image-to-video',
+  },
+  {
+    id: 'minimax',
+    label: 'MiniMax H3',
+    host: 'fal',
+    keyEnv: 'MINIMAX_API_KEY',
+    t2v: 'minimax/h3/text-to-video',
+    i2v: 'minimax/h3/image-to-video',
+  },
+  {
+    id: 'replicate',
+    label: 'Replicate (عام)',
+    host: 'replicate',
+    keyEnv: 'REPLICATE_API_TOKEN',
+  },
+  {
+    id: 'fal',
+    label: 'fal.ai (عام)',
+    host: 'fal',
+    keyEnv: 'FAL_KEY',
+    t2v: 'fal-ai/kling-video/v1.6/standard/text-to-video',
+    i2v: 'fal-ai/kling-video/v1.6/standard/image-to-video',
+  },
+];
+
+function modelById(id) {
+  return VIDEO_MODELS.find((m) => m.id === id) || null;
+}
+
+/** مفتاح الموديل: مفتاحه الخاص، أو FAL_KEY لو مستضاف على fal */
+function modelKey(def) {
+  if (!def || !def.keyEnv) return '';
+  const own = ENV[def.keyEnv];
+  if (own) return own;
+  if (def.host === 'fal') return ENV.falKey || '';
+  return '';
+}
+
+/** endpoint الموديل مع إمكانية تغييره من env (مثال: KLING_MODEL / KLING_I2V_MODEL) */
+function modelEndpoint(def, withImage) {
+  const prefix = def.id.toUpperCase().replace(/[^A-Z0-9]/g, '_');
+  const override = process.env[`${prefix}_${withImage ? 'I2V' : 'MODEL'}`];
+  if (override) return override;
+  if (withImage) return def.i2v || (def.t2v || '').replace('text-to-video', 'image-to-video');
+  return def.t2v || '';
+}
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);

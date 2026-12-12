@@ -78,12 +78,22 @@ cp .env.example .env
 
 الأولوية: `data/settings.json` بيغلب `.env`.
 
-### موديلات الفيديو
+### موديلات الفيديو (كلها اختيارية وبمفتاح)
 
-قابلة للتغيير من الإعدادات أو `.env`:
+الحركة السينمائية المحلية هي **الافتراضي** وشغّالة من غير أي مفتاح. الموديلات دي **إضافة اختيارية** وبتظهر في تاب «فيديو AI · متقدم» — وكل واحد بيتفعّل بس لو مفتاحه موجود، ولو المفتاح ناقص الخيار بيظهر معطّل ومكتوب جنبه «محتاج مفتاح»:
 
-- `REPLICATE_VIDEO_MODEL` (افتراضي `minimax/video-01`)
-- `FAL_VIDEO_MODEL` (افتراضي `fal-ai/kling-video/v1.6/standard/text-to-video`)
+| الموديل | المفتاح | endpoint افتراضي (text → image) |
+| --- | --- | --- |
+| Kling 4 | `KLING_API_KEY` أو `FAL_KEY` | `kling/v4/text-to-video` · `kling/v4/image-to-video` |
+| Seedance 1.5 | `SEEDANCE_API_KEY` أو `FAL_KEY` | `fal-ai/bytedance/seedance/v1.5/pro/text-to-video` · `.../image-to-video` |
+| LTX 2 | `LTX_API_KEY` أو `FAL_KEY` | `fal-ai/ltx-2-19b/text-to-video` · `.../image-to-video` |
+| MiniMax H3 | `MINIMAX_API_KEY` أو `FAL_KEY` | `minimax/h3/text-to-video` · `minimax/h3/image-to-video` |
+| Replicate (عام) | `REPLICATE_API_TOKEN` | `REPLICATE_VIDEO_MODEL` (افتراضي `minimax/video-01`) |
+| fal.ai (عام) | `FAL_KEY` | `FAL_VIDEO_MODEL` |
+
+كل الموديلات دي **مدفوعة عند المزوّد** (تحتاج مفتاح ورصيد). LTX مفتوح المصدر بس محتاج GPU — الخطة المجانية على Render مش بتشيله، فبيفضل مسار بمفتاح. لو الـendpoint اتغيّر عند المزوّد: `KLING_MODEL` / `KLING_I2V_MODEL` / `SEEDANCE_MODEL` / `SEEDANCE_I2V_MODEL` / `LTX_MODEL` / `LTX_I2V_MODEL` / `MINIMAX_MODEL` / `MINIMAX_I2V_MODEL`.
+
+> أمانة: مسارات الموديلات دي مكتوبة على وثائق fal بس **مش متجرّبة end-to-end** لأن مفيش مفاتيح. المسار المجاني (صورة → حركة ffmpeg → mp4) متجرّب فعليًا أونلاين.
 
 > ملاحظة أمانة: مسار الفيديو بمفتاح مكتوب على وثائق المزوّدين واتظبط هيكليًا، لكنه **مش متجرّب end-to-end** لأن مفيش مفتاح متاح. مسار الصور المجاني ومسار الحركة المحلية متجرّبين فعليًا.
 
