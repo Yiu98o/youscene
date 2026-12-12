@@ -1,0 +1,822 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * You Scene — fullstack image & video generator.
+ * Zero npm dependencies. Node 18+.
+ *
+ * Images : Pollinations (free, no key)  |  optional Hugging Face (key)
+ * Video  : Replicate (key)  |  fal.ai (key)  |  local cinematic move (ffmpeg, no key)
+ */
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
+
+// ─────────────────────────── env ───────────────────────────
+function loadEnv() {
+  const p = path.join(__dirname, '.env');
+  if (!fs.existsSync(p)) return;
+  for (const raw of fs.readFileSync(p, 'utf8').split(/\r?\n/)) {
+    const m = raw.match(/^\s*([A-Za-z0-9_]+)\s*=\s*(.*)$/);
+    if (!m) continue;
+    let v = m[2].trim();
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+    if (process.env[m[1]] === undefined) process.env[m[1]] = v;
+  }
+}
+loadEnv();
+
+const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST || '0.0.0.0';
+const FREE_IMAGE_INTERVAL_MS = Math.max(0, Number(process.env.MIN_IMAGE_INTERVAL_MS || 45000));
+const VIDEO_TIMEOUT_MS = Number(process.env.VIDEO_TIMEOUT_S || 600) * 1000;
+
+const ENV = {
+  pollinationsToken: process.env.POLLINATIONS_TOKEN || process.env.POLLINATIONS_API_KEY || '',
+  hfToken: process.env.HF_TOKEN || process.env.HUGGINGFACE_TOKEN || '',
+  replicateToken: process.env.REPLICATE_API_TOKEN || '',
+  falKey: process.env.FAL_KEY || process.env.FAL_API_KEY || '',
+  replicateVideoModel: process.env.REPLICATE_VIDEO_MODEL || 'minimax/video-01',
+  falVideoModel: process.env.FAL_VIDEO_MODEL || 'fal-ai/kling-video/v1.6/standard/text-to-video',
+  hfImageModel: process.env.HF_IMAGE_MODEL || 'black-forest-labs/FLUX.1-schnell',
+};
+
+// ─────────────────────────── paths ───────────────────────────
+const ROOT = __dirname;
+const PUBLIC_DIR = path.join(ROOT, 'public');
+const OUT_DIR = path.join(ROOT, 'generated');
+const DATA_DIR = path.join(ROOT, 'data');
+const GALLERY_FILE = path.join(DATA_DIR, 'gallery.json');
+fs.mkdirSync(OUT_DIR, { recursive: true });
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+// ── runtime settings: keys the owner pastes on /settings (never returned) ──
+const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
+const SETTING_KEYS = ['pollinationsToken', 'hfToken', 'replicateToken', 'falKey', 'replicateVideoModel', 'falVideoModel'];
+let settings = {};
+try { settings = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) || {}; } catch { settings = {}; }
+const BASE_ENV = Object.assign({}, ENV);
+function applySettings() {
+  Object.assign(ENV, BASE_ENV);
+  for (const k of SETTING_KEYS) if (settings[k]) ENV[k] = settings[k];
+}
+applySettings();
+function settingsStatus() {
+  return {
+    pollinationsToken: Boolean(ENV.pollinationsToken),
+    hfToken: Boolean(ENV.hfToken),
+    replicateToken: Boolean(ENV.replicateToken),
+    falKey: Boolean(ENV.falKey),
+  };
+}
+const LOCAL_ONLY = ['127.0.0.1', '::1', '::ffff:127.0.0.1', '::ffff:localhost'];
+function isLocal(req) {
+  const a = req.socket.remoteAddress || '';
+  return LOCAL_ONLY.includes(a) || a.endsWith('127.0.0.1');
+}
+
+// ─────────────────────────── helpers ───────────────────────────
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const uid = (p) => p + Date.now().toString(36) + crypto.randomBytes(3).toString('hex');
+const nowIso = () => new Date().toISOString();
+
+// the free tier renders up to 768px on the long edge, so ask for sizes inside that
+const ASPECTS = {
+  '1:1': { w: 768, h: 768 },
+  '4:3': { w: 768, h: 576 },
+  '3:4': { w: 576, h: 768 },
+  '16:9': { w: 768, h: 432 },
+  '9:16': { w: 432, h: 768 },
+};
+
+/** read real pixel size from jpeg/png bytes */
+function imageSize(buf) {
+  if (!buf || buf.length < 24) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50) {
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    let i = 2;
+    while (i < buf.length - 9) {
+      if (buf[i] !== 0xff) { i++; continue; }
+      const m = buf[i + 1];
+      if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(m)) {
+        return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
+      }
+      if (m === 0xd8 || m === 0xd9 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue; }
+      i += 2 + buf.readUInt16BE(i + 2);
+    }
+  }
+  return null;
+}
+
+// ── Arabic → English prompt translation (free, Pollinations text endpoint) ──
+const TRANSLATIONS_FILE = path.join(DATA_DIR, 'translations.json');
+let translations = {};
+try { translations = JSON.parse(fs.readFileSync(TRANSLATIONS_FILE, 'utf8')) || {}; } catch { translations = {}; }
+const ARABIC_RE = /[\u0600-\u06FF]/;
+
+async function translatePrompt(prompt) {
+  if (!ARABIC_RE.test(prompt)) return prompt;
+  const key = crypto.createHash('sha1').update(prompt).digest('hex');
+  if (translations[key]) return translations[key];
+  const instruction =
+    'Translate this image prompt to English. Keep every visual detail. Output only the English prompt, no quotes, no explanation:\n' +
+    prompt;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await fetch('https://text.pollinations.ai/' + encodeURIComponent(instruction), {
+        signal: AbortSignal.timeout(50000),
+      });
+      const raw = (await r.text()).trim();
+      if (r.status === 402) {
+        const m = /retry after (\d+)\s*s/i.exec(raw);
+        const waitS = m ? Number(m[1]) : 0;
+        if (attempt === 0 && waitS > 0 && waitS <= 60) { await sleep(waitS * 1000 + 500); continue; }
+        return prompt;
+      }
+      const t = raw.replace(/^["'«“]+|["'»”]+$/g, '').replace(/\s+/g, ' ').trim();
+      if (!r.ok || t.length < 3 || ARABIC_RE.test(t)) return prompt;
+      translations[key] = t;
+      fs.writeFile(TRANSLATIONS_FILE, JSON.stringify(translations, null, 1), () => {});
+      log('translated prompt →', t.slice(0, 80));
+      return t;
+    } catch {
+      return prompt;
+    }
+  }
+  return prompt;
+}
+
+function log(...a) {
+  console.log(new Date().toISOString().slice(11, 19), ...a);
+}
+
+// ─────────────────────────── gallery (persisted) ───────────────────────────
+let gallery = [];
+try {
+  gallery = JSON.parse(fs.readFileSync(GALLERY_FILE, 'utf8'));
+  if (!Array.isArray(gallery)) gallery = [];
+} catch { gallery = []; }
+
+let saveTimer = null;
+function saveGallery() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    fs.writeFile(GALLERY_FILE, JSON.stringify(gallery.slice(0, 200), null, 2), () => {});
+  }, 150);
+}
+
+function addToGallery(job) {
+  const r = job.result || {};
+  const item = {
+    id: job.id,
+    type: r.type || job.type,
+    kind: job.kind || job.type,
+    url: r.url,
+    poster: r.poster || null,
+    prompt: job.prompt,
+    model: r.model || job.model || null,
+    provider: r.provider || job.provider || null,
+    width: r.width || null,
+    height: r.height || null,
+    duration: r.duration || null,
+    seed: job.seed || null,
+    bytes: r.bytes || null,
+    createdAt: nowIso(),
+  };
+  gallery.unshift(item);
+  gallery = gallery.slice(0, 200);
+  saveGallery();
+  return item;
+}
+
+// ─────────────────────────── jobs + queue ───────────────────────────
+const jobs = new Map();
+const queue = [];
+let running = false;
+let lastFreeImageAt = 0;
+
+function createJob(fields) {
+  const job = Object.assign(
+    { id: uid('job_'), status: 'queued', createdAt: nowIso(), queuePosition: 0, waitUntil: null, note: null },
+    fields
+  );
+  jobs.set(job.id, job);
+  return job;
+}
+
+function publicJob(job) {
+  const waitMs = job.waitUntil ? Math.max(0, job.waitUntil - Date.now()) : 0;
+  return {
+    id: job.id,
+    status: job.status,
+    type: job.type,
+    kind: job.kind || job.type,
+    prompt: job.prompt,
+    model: job.model || null,
+    provider: job.provider || null,
+    queuePosition: job.queuePosition || 0,
+    waitSeconds: Math.ceil(waitMs / 1000),
+    note: job.note || null,
+    createdAt: job.createdAt,
+    startedAt: job.startedAt || null,
+    finishedAt: job.finishedAt || null,
+    result: job.result || null,
+    error: job.error || null,
+  };
+}
+
+function enqueue(job) {
+  queue.push(job);
+  queue.forEach((j, i) => (j.queuePosition = i + 1));
+  pump();
+}
+
+async function pump() {
+  if (running) return;
+  const job = queue.shift();
+  if (!job) return;
+  running = true;
+  queue.forEach((j, i) => (j.queuePosition = i + 1));
+  job.queuePosition = 0;
+  job.status = 'running';
+  job.startedAt = nowIso();
+  try {
+    job.result = await runJob(job);
+    job.status = 'done';
+    job.finishedAt = nowIso();
+    addToGallery(job);
+    log('done', job.type, job.id, job.result.url);
+  } catch (err) {
+    job.status = 'error';
+    job.finishedAt = nowIso();
+    job.error = {
+      code: err.code || 'provider_error',
+      message: err.publicMessage || err.message || 'حصل خطأ غير متوقع',
+      retryAfter: err.retryAfter || 0,
+    };
+    log('error', job.type, job.id, err.code || '', err.message);
+  } finally {
+    running = false;
+    setImmediate(pump);
+  }
+}
+
+// ─────────────────────────── providers: images ───────────────────────────
+
+class ProviderError extends Error {
+  constructor(message, code, retryAfter) {
+    super(message);
+    this.code = code || 'provider_error';
+    this.retryAfter = retryAfter || 0;
+    this.publicMessage = message;
+  }
+}
+
+/** Pollinations — free, keyless. Free tier: 1 image / 45s per IP. */
+async function pollinationsImage({ prompt, width, height, seed, model }) {
+  const params = new URLSearchParams({
+    width: String(width),
+    height: String(height),
+    model: model || 'sana',
+    nologo: 'true',
+    enhance: 'true',
+  });
+  if (seed) params.set('seed', String(seed));
+  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?${params.toString()}`;
+
+  const headers = { Accept: 'image/*' };
+  if (ENV.pollinationsToken) headers.Authorization = `Bearer ${ENV.pollinationsToken}`;
+
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(180000) });
+  const ct = res.headers.get('content-type') || '';
+  const buffer = Buffer.from(await res.arrayBuffer());
+  const looksImage = buffer.length > 2000 && ((buffer[0] === 0xff && buffer[1] === 0xd8) || (buffer[0] === 0x89 && buffer[1] === 0x50));
+
+  if (res.ok && looksImage) {
+    return { buffer, contentType: ct.startsWith('image/') ? ct.split(';')[0] : 'image/jpeg', model: model || 'sana', provider: 'pollinations' };
+  }
+
+  {
+    const text = buffer.toString('utf8', 0, Math.min(buffer.length, 4000));
+    let msg = text;
+    let code = 'pollinations_error';
+    let retryAfter = 0;
+    try {
+      const j = JSON.parse(text);
+      msg = (j.error && j.error.message) || j.message || text;
+      code = (j.error && j.error.code) || code;
+      const m = /retry after (\d+)\s*s/i.exec(msg || '');
+      if (m) retryAfter = Number(m[1]);
+    } catch { msg = ''; }
+    if (res.status >= 500) {
+      throw new ProviderError('المزوّد مشغول حاليًا (' + res.status + ') — إعادة محاولة تلقائية', 'upstream_5xx', 6);
+    }
+    if (res.status === 402 || code === 'FREE_LIMIT') {
+      throw new ProviderError(
+        `المزوّد المجاني يسمح بصورة واحدة كل ${Math.round(FREE_IMAGE_INTERVAL_MS / 1000)} ثانية. جرّب تاني بعد شوية.`,
+        'FREE_LIMIT',
+        retryAfter || Math.round(FREE_IMAGE_INTERVAL_MS / 1000)
+      );
+    }
+    const clean = String(msg).replace(/[^\x20-\x7E\u0600-\u06FF]+/g, ' ').trim().slice(0, 200) || 'رد غير متوقع من المزوّد';
+    throw new ProviderError(`تعذّر توليد الصورة (${res.status}): ${clean}`, code);
+  }
+}
+
+/** Hugging Face Inference — optional, needs HF_TOKEN. */
+async function huggingfaceImage({ prompt, width, height }) {
+  const res = await fetch(`https://router.huggingface.co/hf-inference/models/${ENV.hfImageModel}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${ENV.hfToken}`,
+      'Content-Type': 'application/json',
+      Accept: 'image/png',
+    },
+    body: JSON.stringify({ inputs: prompt, parameters: { width, height } }),
+    signal: AbortSignal.timeout(180000),
+  });
+  const ct = res.headers.get('content-type') || '';
+  if (!res.ok || !ct.startsWith('image/')) {
+    const text = await res.text().catch(() => '');
+    throw new ProviderError(`Hugging Face: ${res.status} ${String(text).slice(0, 240)}`, 'hf_error');
+  }
+  const buffer = Buffer.from(await res.arrayBuffer());
+  return { buffer, contentType: ct.split(';')[0] || 'image/png', model: ENV.hfImageModel, provider: 'huggingface' };
+}
+
+async function generateStill(job) {
+  const aspect = ASPECTS[job.aspect] || ASPECTS['1:1'];
+  job.note = ARABIC_RE.test(job.prompt) && !job.translatedPrompt ? 'بنترجم البرومبت للإنجليزي…' : job.note;
+  if (!job.translatedPrompt) {
+    job.translatedPrompt = await translatePrompt(job.prompt);
+  }
+  const prompt = job.translatedPrompt || job.prompt;
+  const width = Number(job.width) || aspect.w;
+  const height = Number(job.height) || aspect.h;
+  const wantHf = job.provider === 'huggingface' && ENV.hfToken;
+  const provider = wantHf ? 'huggingface' : 'pollinations';
+
+  if (provider === 'pollinations' && !ENV.pollinationsToken) {
+    const gap = FREE_IMAGE_INTERVAL_MS - (Date.now() - lastFreeImageAt);
+    if (gap > 0) {
+      job.waitUntil = Date.now() + gap;
+      job.note = 'المزوّد المجاني: صورة واحدة كل ' + Math.round(FREE_IMAGE_INTERVAL_MS / 1000) + ' ثانية — في انتظار الدور';
+      log('wait', Math.round(gap / 1000) + 's', 'before free image');
+      await sleep(gap);
+      job.waitUntil = null;
+    }
+    job.note = 'جاري التوليد على المزوّد المجاني…';
+  } else {
+    job.note = 'جاري التوليد…';
+  }
+
+  let attempt = 0;
+  for (;;) {
+    try {
+      const out = provider === 'huggingface'
+        ? await huggingfaceImage({ prompt, width, height })
+        : await pollinationsImage({ prompt, width, height, seed: job.seed, model: job.model });
+
+      if (provider === 'pollinations') lastFreeImageAt = Date.now();
+
+      const ext = out.contentType.includes('png') ? 'png' : 'jpg';
+      const name = `img_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}.${ext}`;
+      await fs.promises.writeFile(path.join(OUT_DIR, name), out.buffer);
+      const real = imageSize(out.buffer);
+      return {
+        type: 'image',
+        url: `/generated/${name}`,
+        width: (real && real.width) || width,
+        height: (real && real.height) || height,
+        promptEnglish: prompt !== job.prompt ? prompt : null,
+        model: out.model,
+        provider: out.provider,
+        bytes: out.buffer.length,
+        file: name,
+      };
+    } catch (err) {
+      attempt++;
+      const waitS = err.retryAfter || 0;
+      if ((err.code === 'FREE_LIMIT' || err.code === 'upstream_5xx') && attempt <= 2 && waitS > 0 && waitS <= 120) {
+        job.waitUntil = Date.now() + waitS * 1000;
+        job.note = `المزوّد مشغول — إعادة محاولة بعد ${waitS} ثانية`;
+        log('retry', err.code, 'in', waitS + 's');
+        await sleep(waitS * 1000 + 500);
+        job.waitUntil = null;
+        lastFreeImageAt = Date.now();
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+// ─────────────────────────── providers: video (key) ───────────────────────────
+
+async function replicateVideo(job) {
+  const token = ENV.replicateToken;
+  const [owner, name] = ENV.replicateVideoModel.split('/');
+  if (!owner || !name) throw new ProviderError('اسم موديل Replicate غير صحيح في الإعدادات', 'config_error');
+
+  const create = await fetch(`https://api.replicate.com/v1/models/${owner}/${name}/predictions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ input: { prompt: job.prompt } }),
+    signal: AbortSignal.timeout(60000),
+  });
+  const created = await create.json().catch(() => ({}));
+  if (!create.ok) {
+    throw new ProviderError(`Replicate: ${create.status} ${(created && created.detail) || 'خطأ في إنشاء المهمة'}`, 'replicate_error');
+  }
+  const id = created.id;
+  job.note = 'Replicate بيولّد الفيديو…';
+  const deadline = Date.now() + VIDEO_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    await sleep(4000);
+    const r = await fetch(`https://api.replicate.com/v1/predictions/${id}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(30000),
+    });
+    const p = await r.json().catch(() => ({}));
+    if (p.status === 'succeeded') {
+      const out = Array.isArray(p.output) ? p.output[0] : p.output;
+      const url = typeof out === 'string' ? out : out && (out.url || out.video);
+      if (!url) throw new ProviderError('Replicate رجّع نتيجة من غير رابط فيديو', 'replicate_empty');
+      return saveRemoteVideo(url, job, { model: ENV.replicateVideoModel, provider: 'replicate' });
+    }
+    if (p.status === 'failed' || p.status === 'canceled') {
+      throw new ProviderError(`Replicate: ${p.error || 'فشل التوليد'}`, 'replicate_failed');
+    }
+  }
+  throw new ProviderError('Replicate أخد وقت أطول من المسموح', 'timeout');
+}
+
+async function falVideo(job) {
+  const key = ENV.falKey;
+  const submit = await fetch(`https://queue.fal.run/${ENV.falVideoModel}`, {
+    method: 'POST',
+    headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt: job.prompt }),
+    signal: AbortSignal.timeout(60000),
+  });
+  const s = await submit.json().catch(() => ({}));
+  if (!submit.ok || !s.request_id) {
+    throw new ProviderError(`fal.ai: ${submit.status} ${(s && s.detail) || 'خطأ في إنشاء المهمة'}`, 'fal_error');
+  }
+  const statusUrl = s.status_url || `https://queue.fal.run/${ENV.falVideoModel}/requests/${s.request_id}/status`;
+  const responseUrl = s.response_url || `https://queue.fal.run/${ENV.falVideoModel}/requests/${s.request_id}`;
+  job.note = 'fal.ai بيولّد الفيديو…';
+  const deadline = Date.now() + VIDEO_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    await sleep(4000);
+    const r = await fetch(statusUrl, { headers: { Authorization: `Key ${key}` }, signal: AbortSignal.timeout(30000) });
+    const st = await r.json().catch(() => ({}));
+    if (st.status === 'COMPLETED') {
+      const rr = await fetch(responseUrl, { headers: { Authorization: `Key ${key}` }, signal: AbortSignal.timeout(30000) });
+      const out = await rr.json().catch(() => ({}));
+      const video = (out.video && (out.video.url || out.video)) || (out.videos && out.videos[0] && out.videos[0].url);
+      if (!video) throw new ProviderError('fal.ai رجّع نتيجة من غير رابط فيديو', 'fal_empty');
+      return saveRemoteVideo(video, job, { model: ENV.falVideoModel, provider: 'fal' });
+    }
+    if (st.status === 'FAILED' || st.status === 'ERROR') {
+      throw new ProviderError('fal.ai: فشل التوليد', 'fal_failed');
+    }
+  }
+  throw new ProviderError('fal.ai أخد وقت أطول من المسموح', 'timeout');
+}
+
+async function saveRemoteVideo(url, job, meta) {
+  const r = await fetch(url, { signal: AbortSignal.timeout(300000) });
+  if (!r.ok) throw new ProviderError(`تعذّر تحميل الفيديو (${r.status})`, 'download_error');
+  const buf = Buffer.from(await r.arrayBuffer());
+  const name = `vid_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}.mp4`;
+  await fs.promises.writeFile(path.join(OUT_DIR, name), buf);
+  return {
+    type: 'video',
+    url: `/generated/${name}`,
+    poster: null,
+    width: null,
+    height: null,
+    duration: null,
+    bytes: buf.length,
+    file: name,
+    ...meta,
+  };
+}
+
+// ─────────────────────────── local cinematic move (ffmpeg) ───────────────────────────
+
+let FFMPEG = null;
+function ffmpegBin() {
+  if (FFMPEG) return FFMPEG;
+  for (const c of ['ffmpeg', '/opt/instinct/media/bin/ffmpeg', '/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg']) {
+    try {
+      const st = fs.statSync(c);
+      if (st.isFile()) { FFMPEG = c; return c; }
+    } catch { /* keep looking */ }
+  }
+  return null;
+}
+
+function run(cmd, args, timeout = 180000) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { timeout, maxBuffer: 1024 * 1024 * 16 }, (err, stdout, stderr) => {
+      if (err) return reject(Object.assign(err, { stderr: String(stderr || '').slice(-800) }));
+      resolve(stdout);
+    });
+  });
+}
+
+async function cinematicMove(imageFile, { width, height, seconds }) {
+  const bin = ffmpegBin();
+  if (!bin) throw new ProviderError('ffmpeg غير متاح على الجهاز، فمش ممكن نعمل الحركة السينمائية', 'no_ffmpeg');
+  const W = width % 2 ? width - 1 : width;
+  const H = height % 2 ? height - 1 : height;
+  const dur = Math.min(15, Math.max(2, Number(seconds) || 5));
+  const fps = 30;
+  const frames = dur * fps;
+  const outName = `vid_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}.mp4`;
+  const outPath = path.join(OUT_DIR, outName);
+  const vf = [
+    `scale=${W * 2}:${H * 2}:force_original_aspect_ratio=increase`,
+    `crop=${W * 2}:${H * 2}`,
+    `zoompan=z='min(1.0+0.0016*on,1.22)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${W}x${H}:fps=${fps}`,
+    'format=yuv420p',
+  ].join(',');
+  await run(bin, [
+    '-y', '-loop', '1', '-framerate', String(fps), '-i', path.join(OUT_DIR, imageFile),
+    '-vf', vf, '-t', String(dur), '-r', String(fps),
+    '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-movflags', '+faststart', outPath,
+  ]);
+  const st = await fs.promises.stat(outPath);
+  return { name: outName, bytes: st.size, duration: dur, width: W, height: H };
+}
+
+// ─────────────────────────── job runners ───────────────────────────
+
+async function runJob(job) {
+  if (job.type === 'image') {
+    return await generateStill(job);
+  }
+
+  if (job.type === 'video') {
+    const provider = job.provider || (ENV.replicateToken ? 'replicate' : ENV.falKey ? 'fal' : '');
+    if (provider === 'replicate') {
+      if (!ENV.replicateToken) throw new ProviderError('مفتاح Replicate مش متظبط. حطه في ملف .env', 'no_key');
+      return await replicateVideo(job);
+    }
+    if (provider === 'fal') {
+      if (!ENV.falKey) throw new ProviderError('مفتاح fal.ai مش متظبط. حطه في ملف .env', 'no_key');
+      return await falVideo(job);
+    }
+    throw new ProviderError('مفيش مزوّد فيديو متظبط. ضيف مفتاح Replicate أو fal.ai في .env، أو استخدم "حركة سينمائية" المحلية.', 'no_key');
+  }
+
+  if (job.type === 'motion') {
+    // local: still image + slow cinematic zoom → mp4 (no key needed)
+    let still = null;
+    if (job.sourceId) {
+      const src = gallery.find((g) => g.id === job.sourceId);
+      if (!src) throw new ProviderError('الصورة المطلوبة مش موجودة في المعرض', 'not_found');
+      still = { url: src.url, file: path.basename(src.url), width: src.width, height: src.height };
+    } else {
+      const img = await generateStill(job);
+      still = { url: img.url, file: img.file, width: img.width, height: img.height };
+    }
+    job.note = 'بنعمل الحركة السينمائية…';
+    const out = await cinematicMove(still.file, {
+      width: still.width || 1024,
+      height: still.height || 1024,
+      seconds: job.duration || 5,
+    });
+    return {
+      type: 'video',
+      url: `/generated/${out.name}`,
+      poster: still.url,
+      width: out.width,
+      height: out.height,
+      duration: out.duration,
+      bytes: out.bytes,
+      file: out.name,
+      model: 'cinematic-move (ffmpeg)',
+      provider: 'local',
+    };
+  }
+
+  throw new ProviderError('نوع غير معروف', 'bad_type');
+}
+
+// ─────────────────────────── HTTP ───────────────────────────
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+};
+
+function sendJson(res, code, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+function readBody(req, limit = 1024 * 64) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) { reject(new Error('body too large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      if (!raw) return resolve({});
+      try { resolve(JSON.parse(raw)); } catch { reject(new Error('invalid json')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+function serveFile(res, filePath, { download = false, cache = 'no-cache' } = {}) {
+  fs.stat(filePath, (err, st) => {
+    if (err || !st.isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Not found'); }
+    const ext = path.extname(filePath).toLowerCase();
+    const headers = {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Content-Length': st.size,
+      'Cache-Control': cache,
+    };
+    if (download) headers['Content-Disposition'] = `attachment; filename="${path.basename(filePath)}"`;
+    res.writeHead(200, headers);
+    fs.createReadStream(filePath).pipe(res);
+  });
+}
+
+function safeJoin(base, rel) {
+  const p = path.normalize(path.join(base, rel));
+  if (!p.startsWith(base)) return null;
+  return p;
+}
+
+const CONFIG_PUBLIC = () => ({
+  name: 'You Scene',
+  version: '1.0.0',
+  image: {
+    free: true,
+    provider: ENV.hfToken ? 'pollinations + huggingface' : 'pollinations',
+    pollinationsToken: Boolean(ENV.pollinationsToken),
+    hf: Boolean(ENV.hfToken),
+    freeIntervalSeconds: ENV.pollinationsToken ? 0 : Math.round(FREE_IMAGE_INTERVAL_MS / 1000),
+    models: ENV.hfToken ? ['sana', 'flux', ENV.hfImageModel] : ['sana'],
+  },
+  video: {
+    providers: [
+      { id: 'replicate', label: 'Replicate', configured: Boolean(ENV.replicateToken), model: ENV.replicateVideoModel },
+      { id: 'fal', label: 'fal.ai', configured: Boolean(ENV.falKey), model: ENV.falVideoModel },
+      { id: 'motion', label: 'حركة سينمائية (محلية)', configured: Boolean(ffmpegBin()), model: 'ffmpeg' },
+    ],
+  },
+  aspects: Object.keys(ASPECTS),
+});
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const pathname = decodeURIComponent(url.pathname);
+
+  try {
+    // ---- API ----
+    if (pathname === '/api/config' && req.method === 'GET') {
+      return sendJson(res, 200, CONFIG_PUBLIC());
+    }
+
+    if (pathname === '/api/health' && req.method === 'GET') {
+      return sendJson(res, 200, { ok: true, uptime: Math.round(process.uptime()), queue: queue.length, running });
+    }
+
+    if (pathname === '/api/gallery' && req.method === 'GET') {
+      const limit = Math.min(60, Number(url.searchParams.get('limit') || 30));
+      // على الاستضافة المجانية القرص مؤقت: بنستبعد أي عنصر ملفّه اتمسح
+      const alive = gallery.filter((g) => {
+        try { return fs.existsSync(path.join(OUT_DIR, path.basename(g.url))); } catch { return false; }
+      });
+      return sendJson(res, 200, { items: alive.slice(0, limit) });
+    }
+
+    if (pathname.startsWith('/api/gallery/') && req.method === 'DELETE') {
+      const id = pathname.split('/').pop();
+      const idx = gallery.findIndex((g) => g.id === id);
+      if (idx === -1) return sendJson(res, 404, { error: 'not_found' });
+      const [item] = gallery.splice(idx, 1);
+      saveGallery();
+      for (const f of [item.url, item.poster]) {
+        if (!f) continue;
+        const p = safeJoin(OUT_DIR, path.basename(f));
+        if (p) fs.unlink(p, () => {});
+      }
+      return sendJson(res, 200, { deleted: id });
+    }
+
+    if (pathname === '/api/settings' && req.method === 'GET') {
+      return sendJson(res, 200, settingsStatus());
+    }
+
+    if (pathname === '/api/settings' && req.method === 'POST') {
+      if (!isLocal(req)) return sendJson(res, 403, { error: 'الإعدادات متاحة من الجهاز نفسه بس (127.0.0.1)' });
+      const body = await readBody(req);
+      for (const k of SETTING_KEYS) {
+        if (!Object.prototype.hasOwnProperty.call(body, k)) continue;
+        const v = String(body[k] || '').trim().slice(0, 400);
+        if (v) settings[k] = v; else delete settings[k];
+      }
+      fs.writeFile(SETTINGS_FILE, JSON.stringify(settings, null, 1), () => {});
+      applySettings();
+      log('settings updated →', Object.keys(settings).join(',') || 'all cleared');
+      return sendJson(res, 200, Object.assign({ ok: true }, settingsStatus()));
+    }
+
+    if (pathname === '/api/generate' && req.method === 'POST') {
+      const body = await readBody(req);
+      const prompt = String(body.prompt || '').trim();
+      const type = ['image', 'video', 'motion'].includes(body.type) ? body.type : 'image';
+
+      if (type !== 'motion' || !body.sourceId) {
+        if (prompt.length < 3) return sendJson(res, 400, { error: 'البرومبت قصير جدًا' });
+        if (prompt.length > 2000) return sendJson(res, 400, { error: 'البرومبت طويل جدًا (2000 حرف كحد أقصى)' });
+      }
+
+      const aspect = ASPECTS[body.aspect] ? body.aspect : '1:1';
+      const seed = Number.isFinite(Number(body.seed)) && Number(body.seed) > 0 ? Math.floor(Number(body.seed)) : null;
+
+      const job = createJob({
+        type,
+        kind: type,
+        prompt,
+        aspect,
+        width: body.width ? Number(body.width) : ASPECTS[aspect].w,
+        height: body.height ? Number(body.height) : ASPECTS[aspect].h,
+        model: body.model ? String(body.model).slice(0, 120) : null,
+        provider: body.provider ? String(body.provider).slice(0, 40) : null,
+        seed,
+        duration: Number(body.duration) || 5,
+        sourceId: body.sourceId ? String(body.sourceId).slice(0, 80) : null,
+      });
+
+      enqueue(job);
+      return sendJson(res, 202, { job: publicJob(job) });
+    }
+
+    if (pathname.startsWith('/api/jobs/') && req.method === 'GET') {
+      const id = pathname.split('/').pop();
+      const job = jobs.get(id);
+      if (!job) return sendJson(res, 404, { error: 'not_found' });
+      return sendJson(res, 200, { job: publicJob(job) });
+    }
+
+    // ---- static ----
+    if (pathname.startsWith('/generated/')) {
+      const p = safeJoin(OUT_DIR, pathname.replace('/generated/', ''));
+      if (!p) { res.writeHead(400); return res.end('Bad path'); }
+      const dl = url.searchParams.get('download') === '1';
+      return serveFile(res, p, { download: dl, cache: 'public, max-age=31536000, immutable' });
+    }
+
+    const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+    const filePath = safeJoin(PUBLIC_DIR, rel);
+    if (!filePath) { res.writeHead(400); return res.end('Bad path'); }
+    if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+      return serveFile(res, filePath, { cache: rel === 'index.html' ? 'no-cache' : 'public, max-age=3600' });
+    }
+    // SPA fallback
+    return serveFile(res, path.join(PUBLIC_DIR, 'index.html'), { cache: 'no-cache' });
+  } catch (err) {
+    log('http error', err && err.message);
+    if (!res.headersSent) sendJson(res, 500, { error: 'server_error', message: String(err && err.message) });
+    else res.end();
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  log(`You Scene → http://localhost:${PORT}`);
+  log(`images: pollinations (free, no key)${ENV.pollinationsToken ? ' [token]' : ` · ${Math.round(FREE_IMAGE_INTERVAL_MS / 1000)}s between images`}`);
+  log(`video providers: replicate=${Boolean(ENV.replicateToken)} fal=${Boolean(ENV.falKey)} local-ffmpeg=${Boolean(ffmpegBin())}`);
+});
+
+process.on('SIGINT', () => { log('bye'); process.exit(0); });
+process.on('SIGTERM', () => { log('bye'); process.exit(0); });

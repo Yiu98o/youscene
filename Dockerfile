@@ -1,0 +1,11 @@
+FROM node:20-alpine
+# ffmpeg مطلوب لوضع "الحركة السينمائية" (اختياري — شيل السطر لو مش عايزه)
+RUN apk add --no-cache ffmpeg
+WORKDIR /app
+COPY package.json ./
+COPY server.js ./
+COPY public ./public
+RUN mkdir -p generated data
+ENV PORT=3000
+EXPOSE 3000
+CMD ["node", "server.js"]

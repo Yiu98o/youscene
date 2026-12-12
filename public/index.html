@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>You Scene — استوديو الصور والفيديو</title>
+<meta name="description" content="You Scene — استوديو توليد صور وفيديو بالذكاء الاصطناعي. صور مجانية بدون مفتاح، وفيديو عبر مزوّدين بمفتاح." />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%238b5cf6'/%3E%3Cstop offset='1' stop-color='%2322d3ee'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='100' height='100' rx='26' fill='url(%23g)'/%3E%3C/svg%3E" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@300;400;500;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+<div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+<div class="grain" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="mark"><span>YS</span></div>
+    <div class="brand-text">
+      <h1>You<span>Scene</span></h1>
+      <p>استوديو التوليد البصري</p>
+    </div>
+  </div>
+  <div class="top-right">
+    <span class="pill" id="providerPill"><i class="dot"></i><span>بيتحمّل…</span></span>
+    <a class="ghost-btn" href="/settings">المفاتيح</a>
+    <a class="ghost-btn" href="#gallery">المعرض</a>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <p class="eyebrow">صور · فيديو · حركة سينمائية</p>
+    <h2>اكتب الفكرة… واطلع منها <span class="grad">مشهد</span></h2>
+    <p class="sub">الصور مجانية بالكامل ومن غير أي مفتاح. الفيديو بالذكاء الاصطناعي شغّال أول ما تحط مفتاح مزوّد.</p>
+  </section>
+
+  <section class="card studio">
+    <div class="tabs" role="tablist" id="tabs">
+      <button class="tab active" data-mode="image" role="tab">صورة</button>
+      <button class="tab" data-mode="motion" role="tab">حركة سينمائية</button>
+      <button class="tab" data-mode="video" role="tab">فيديو AI</button>
+    </div>
+
+    <div class="prompt-wrap">
+      <textarea id="prompt" maxlength="2000" rows="4"
+        placeholder="مثال: فيلا في الشيخ زايد وقت الغروب، حديقة لاندسكيب مع رشاشات ري، نخيل، إضاءة سينمائية دافئة، تفاصيل عالية 8k…"></textarea>
+      <div class="prompt-foot">
+        <div class="chips" id="styles">
+          <button class="chip" data-suffix=", cinematic lighting, ultra detailed, 8k, photorealistic">سينمائي</button>
+          <button class="chip" data-suffix=", luxury architectural photography, golden hour, wide angle">معماري فخم</button>
+          <button class="chip" data-suffix=", soft portrait lighting, shallow depth of field, 85mm lens">بورتريه</button>
+          <button class="chip" data-suffix=", 3d render, octane, glossy materials, studio lighting">3D</button>
+          <button class="chip" data-suffix=", anime style, vibrant colors, detailed background">أنمي</button>
+          <button class="chip" data-suffix=", neon cyberpunk, volumetric fog, dramatic rim light">نيون</button>
+          <button class="chip" data-suffix=", minimal clean product shot, seamless background">منتج</button>
+        </div>
+        <span class="count" id="count">0 / 2000</span>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="field">
+        <label>المقاس</label>
+        <div class="seg" id="aspects"></div>
+      </div>
+      <div class="field">
+        <label>الموديل</label>
+        <select id="model"></select>
+      </div>
+      <div class="field">
+        <label>Seed <span class="opt">اختياري</span></label>
+        <input id="seed" type="number" min="1" step="1" placeholder="عشوائي" />
+      </div>
+      <div class="field" id="videoProviderField" hidden>
+        <label>مزوّد الفيديو</label>
+        <select id="videoProvider"></select>
+      </div>
+      <button class="primary" id="generate">
+        <span class="label">ولّد</span>
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 2l1.9 5.6L19.5 9l-4.4 3.2L16.6 18 12 14.8 7.4 18l1.5-5.8L4.5 9l5.6-1.4z" fill="currentColor"/></svg>
+      </button>
+    </div>
+    <p class="hint" id="modeHint">المزوّد المجاني بيسمح بصورة كل 45 ثانية — الاستوديو بيمشي بالدور لوحده.</p>
+  </section>
+
+  <section class="card result" id="resultCard" hidden>
+    <div class="result-head">
+      <div class="status" id="statusText">في الانتظار…</div>
+      <div class="timer" id="timer" hidden></div>
+    </div>
+    <div class="progress" id="progressBar"><span></span></div>
+    <div class="result-body" id="resultBody"></div>
+  </section>
+
+  <section class="gallery" id="gallery">
+    <div class="section-head">
+      <h3>المعرض</h3>
+      <span class="muted" id="galleryCount"></span>
+    </div>
+    <div class="grid" id="grid"></div>
+    <p class="empty" id="empty">لسه مفيش حاجة هنا. اكتب برومبت واضغط «ولّد».</p>
+  </section>
+</main>
+
+<footer>
+  <span>You Scene · نسخة 1.0</span>
+  <span class="muted">الصور: Pollinations (مجاني) · الفيديو: Replicate / fal.ai (بمفتاح) · الحركة: ffmpeg محلي</span>
+</footer>
+
+<div class="lightbox" id="lightbox" hidden>
+  <button class="lb-close" id="lbClose" aria-label="إغلاق">×</button>
+  <div class="lb-inner">
+    <div id="lbMedia"></div>
+    <div class="lb-bar">
+      <p id="lbPrompt"></p>
+      <a class="primary small" id="lbDownload" download>تحميل</a>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

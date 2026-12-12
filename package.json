@@ -1,0 +1,14 @@
+{
+  "name": "you-scene",
+  "version": "1.0.0",
+  "private": true,
+  "description": "You Scene — fullstack image & video generator (free images without a key, key-based video providers)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

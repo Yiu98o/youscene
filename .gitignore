@@ -1,0 +1,6 @@
+node_modules/
+data/settings.json
+.env
+*.log
+.DS_Store
+ui.js
