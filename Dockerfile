@@ -5,6 +5,7 @@ WORKDIR /app
 COPY package.json ./
 COPY server.js ./
 COPY public ./public
+COPY data ./data
 RUN mkdir -p generated data
 ENV PORT=3000
 EXPOSE 3000
