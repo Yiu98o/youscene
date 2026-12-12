@@ -37,6 +37,9 @@ const MAX_UPLOAD_BYTES = Math.max(1, Number(process.env.MAX_UPLOAD_MB || 10)) * 
 const UPLOAD_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 // أقصى ضلع في فيديو الحركة السينمائية (بيفضل سريع على الاستضافة المجانية)
 const MOTION_MAX_EDGE = Math.max(256, Number(process.env.MOTION_MAX_EDGE || 1024));
+// خيارات الجودة للحركة المحلية: الضلع الأطول بالبكسل (نسبة الصورة الأصلية بتتحفظ)
+const MOTION_RESOLUTIONS = { '480p': 854, '720p': 1280, '1080p': 1920 };
+const MOTION_RESOLUTION_DEFAULT = '720p';
 
 const ENV = {
   pollinationsToken: process.env.POLLINATIONS_TOKEN || process.env.POLLINATIONS_API_KEY || '',
@@ -540,6 +543,26 @@ async function falVideo(job) {
   return falQueue({ key, model, input, job, label: 'fal.ai' });
 }
 
+// ── أسعار WaveSpeed: بنسأل الـPricing API بتاعهم بدل ما نخمّن ──
+const priceCache = new Map();
+async function wavespeedQuote(modelId, input) {
+  const key = wavespeedKey();
+  if (!key) return null;
+  try {
+    const r = await fetch('https://api.wavespeed.ai/api/v3/model/price', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model_id: modelId, input }),
+      signal: AbortSignal.timeout(20000),
+    });
+    const b = await r.json().catch(() => ({}));
+    if (!r.ok || !b || b.code !== 200 || !b.data) return null;
+    return b.data;
+  } catch {
+    return null;
+  }
+}
+
 /** WaveSpeed: مزوّد واحد لـ MiniMax H3 / Kling 4.0 / Seedance 2.5 (Bearer WAVESPEED_API_KEY) */
 async function wavespeedVideo(job, def) {
   const key = wavespeedKey();
@@ -556,7 +579,11 @@ async function wavespeedVideo(job, def) {
 
   const input = { prompt: job.prompt };
   if (withImage) input.image = job.sourceImage.publicUrl;
-  const resolution = process.env.WAVESPEED_RESOLUTION || ws.resolution;
+  const allowed = def.resolutions || [];
+  const resolution =
+    (job.resolution && allowed.includes(job.resolution) && job.resolution) ||
+    process.env.WAVESPEED_RESOLUTION ||
+    ws.resolution;
   if (resolution) input.resolution = resolution;
   const wantDur = Math.round(Number(job.duration) || 5);
   input.duration = Math.min(ws.durMax || wantDur, Math.max(ws.durMin || 3, wantDur));
@@ -666,19 +693,25 @@ async function cinematicMove(imageFile, { width, height, seconds }) {
   const dur = Math.min(15, Math.max(2, Number(seconds) || 5));
   const fps = 30;
   const frames = dur * fps;
+  // المقاسات الكبيرة (1080p+) بتاخد وقت أطول على CPU مشترك: تكبير أقل + preset أسرع
+  const heavy = W * H > 1200000;
+  const up = heavy ? 1.4 : 2;
+  const upW = Math.round((W * up) / 2) * 2;
+  const upH = Math.round((H * up) / 2) * 2;
   const outName = `vid_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}.mp4`;
   const outPath = path.join(OUT_DIR, outName);
   const vf = [
-    `scale=${W * 2}:${H * 2}:force_original_aspect_ratio=increase`,
-    `crop=${W * 2}:${H * 2}`,
+    `scale=${upW}:${upH}:force_original_aspect_ratio=increase`,
+    `crop=${upW}:${upH}`,
     `zoompan=z='min(1.0+0.0016*on,1.22)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${W}x${H}:fps=${fps}`,
     'format=yuv420p',
   ].join(',');
   await run(bin, [
     '-y', '-loop', '1', '-framerate', String(fps), '-i', path.join(OUT_DIR, imageFile),
     '-vf', vf, '-t', String(dur), '-r', String(fps),
-    '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-movflags', '+faststart', outPath,
-  ]);
+    '-c:v', 'libx264', '-preset', heavy ? 'veryfast' : 'medium', '-crf', heavy ? '22' : '20',
+    '-movflags', '+faststart', outPath,
+  ], heavy ? 900000 : 300000);
   const st = await fs.promises.stat(outPath);
   return { name: outName, bytes: st.size, duration: dur, width: W, height: H };
 }
@@ -726,10 +759,11 @@ async function runJob(job) {
       const img = await generateStill(job);
       still = { url: img.url, file: img.file, width: img.width, height: img.height };
     }
-    // مقاس الفيديو: نفس نسبة الصورة، وأقصى ضلع MOTION_MAX_EDGE
+    // مقاس الفيديو: نفس نسبة الصورة، والضلع الأطول حسب الجودة المطلوبة
     const srcW = Number(still.width) || 1024;
     const srcH = Number(still.height) || 1024;
-    const k = Math.min(1, MOTION_MAX_EDGE / Math.max(srcW, srcH));
+    const longEdge = MOTION_RESOLUTIONS[job.resolution] || MOTION_MAX_EDGE;
+    const k = Math.min(2, longEdge / Math.max(srcW, srcH));
     const outW = Math.max(2, Math.round(srcW * k));
     const outH = Math.max(2, Math.round(srcH * k));
     job.note = 'بنعمل الحركة السينمائية…';
@@ -851,6 +885,7 @@ function safeJoin(base, rel) {
 const CONFIG_PUBLIC = () => ({
   name: 'You Scene',
   version: '1.1.0',
+  pricing: { endpoint: '/api/pricing', source: 'wavespeed' },
   upload: {
     maxMB: Math.round(MAX_UPLOAD_BYTES / 1048576),
     types: UPLOAD_TYPES,
@@ -872,6 +907,7 @@ const CONFIG_PUBLIC = () => ({
         id: m.id,
         label: m.label,
         free: Boolean(m.free),
+        resolutions: m.free ? Object.keys(MOTION_RESOLUTIONS) : m.resolutions || [],
         configured: m.free ? Boolean(ffmpegBin()) : Boolean(route),
         via: route ? route.label : null,
         keys,
@@ -910,6 +946,7 @@ const VIDEO_MODELS = [
       durMin: 3,
       durMax: 15,
     },
+    resolutions: ['480p', '540p', '768p', '1080p'],
   },
   {
     id: 'kling',
@@ -925,6 +962,7 @@ const VIDEO_MODELS = [
       durMin: 3,
       durMax: 30,
     },
+    resolutions: ['720p', '1080p', '4k'],
   },
   {
     id: 'seedance',
@@ -940,6 +978,7 @@ const VIDEO_MODELS = [
       durMin: 4,
       durMax: 30,
     },
+    resolutions: ['480p', '720p', '1080p', '4k'],
   },
   {
     id: 'ltx',
@@ -1114,6 +1153,35 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 201, { image: item });
     }
 
+    // أسعار كل جودة من WaveSpeed نفسه (تقدير للمدة الحالية)
+    if (pathname === '/api/pricing' && req.method === 'GET') {
+      const id = String(url.searchParams.get('model') || '');
+      const def = modelById(id);
+      if (!def || !def.wavespeed) return sendJson(res, 400, { error: 'الموديل ده مش على WaveSpeed' });
+      const duration = Math.max(1, Math.min(30, Number(url.searchParams.get('duration') || 5)));
+      const resolutions = def.resolutions || [];
+      if (!wavespeedKey()) {
+        return sendJson(res, 200, { model: id, configured: false, duration, options: resolutions.map((r) => ({ resolution: r })) });
+      }
+      const cacheKey = `${id}|${duration}`;
+      const hit = priceCache.get(cacheKey);
+      if (hit && Date.now() - hit.at < 10 * 60 * 1000) return sendJson(res, 200, hit.data);
+      const options = [];
+      for (const resolution of resolutions) {
+        const q = await wavespeedQuote(def.wavespeed.t2v, { resolution, duration, prompt: 'a scene' });
+        options.push({
+          resolution,
+          price: q ? q.price : null,
+          discountedPrice: q ? q.discounted_price : null,
+          discountRate: q ? q.discount_rate : null,
+          currency: q ? q.currency : null,
+        });
+      }
+      const payload = { model: id, configured: true, duration, options, fetchedAt: nowIso(), source: 'wavespeed-pricing-api' };
+      priceCache.set(cacheKey, { at: Date.now(), data: payload });
+      return sendJson(res, 200, payload);
+    }
+
     if (pathname === '/api/generate' && req.method === 'POST') {
       const body = await readBody(req);
       const type = ['image', 'video', 'motion'].includes(body.type) ? body.type : 'image';
@@ -1145,6 +1213,15 @@ const server = http.createServer(async (req, res) => {
       }
 
       const aspect = ASPECTS[body.aspect] ? body.aspect : '1:1';
+      // الجودة: للحركة المحلية 480p/720p/1080p، وللمزوّد حسب اللي بيدعمه
+      const modelDef = type === 'video' ? modelById(body.provider) : null;
+      const allowedRes = type === 'motion' ? Object.keys(MOTION_RESOLUTIONS) : (modelDef && modelDef.resolutions) || [];
+      let resolution = String(body.resolution || '').trim();
+      if (resolution && allowedRes.length && !allowedRes.includes(resolution)) {
+        return sendJson(res, 400, { error: `الجودة «${resolution}» مش متاحة هنا. المتاح: ${allowedRes.join(' / ')}` });
+      }
+      if (!resolution) resolution = type === 'motion' ? MOTION_RESOLUTION_DEFAULT : '';
+
       const seed = Number.isFinite(Number(body.seed)) && Number(body.seed) > 0 ? Math.floor(Number(body.seed)) : null;
 
       const job = createJob({
@@ -1158,6 +1235,7 @@ const server = http.createServer(async (req, res) => {
         provider: body.provider ? String(body.provider).slice(0, 40) : null,
         seed,
         duration: Number(body.duration) || 5,
+        resolution: resolution || null,
         sourceId: body.sourceId ? String(body.sourceId).slice(0, 80) : null,
         sourceImage,
       });

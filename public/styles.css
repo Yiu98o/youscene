@@ -215,6 +215,7 @@ input[type=number]::placeholder{color:#b3b5bc}
 .primary[disabled]{opacity:.45;cursor:not-allowed;transform:none}
 .primary.small{padding:8px 14px;font-size:13px;margin:0;border-radius:10px}
 .field-note{margin:0;font-size:11px;color:#b4690e;background:#fdf6e3;border:1px solid #f2e4bd;border-radius:8px;padding:3px 8px;width:fit-content}
+.res-note{margin:10px 2px 0;font-size:11.5px;color:var(--muted)}
 .hint{margin:11px 2px 0;font-size:12px;color:var(--faint)}
 
 /* ── result ── */

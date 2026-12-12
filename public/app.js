@@ -41,6 +41,8 @@
     uploadMotion: $('#uploadMotion'),
     recentList: $('#recentList'),
     keyNote: $('#keyNote'),
+    resolutions: $('#resolutions'),
+    resNote: $('#resNote'),
   };
 
   const state = {
@@ -50,6 +52,8 @@
     pollTimer: null,
     currentJob: null,
     busy: false,
+    resolution: '720p',
+    prices: {},
     upload: null,
     uploading: false,
     maxUploadMB: 10,
@@ -63,6 +67,78 @@
     const id = el.videoProvider.value;
     // لو كل الموديلات معطّلة (مفيش مفاتيح) بنعرض أول واحد كمثال مع رسالة «محتاج مفتاح»
     return vids.find((m) => m.id === id) || vids[0] || null;
+  }
+
+  const MOTION_RES = ['480p', '720p', '1080p'];
+
+  function resolutionOptions() {
+    if (state.mode !== 'video') return MOTION_RES.slice();
+    const sel = selectedVideoModel();
+    return (sel && sel.resolutions) || [];
+  }
+
+  function currentPrices() {
+    if (state.mode !== 'video') return null;
+    return state.prices[el.videoProvider.value] || null;
+  }
+
+  function renderResolutions() {
+    if (!el.resolutions) return;
+    const opts = resolutionOptions();
+    const wrap = el.resolutions.closest('.field');
+    if (wrap) wrap.hidden = opts.length === 0;
+    if (opts.length && opts.indexOf(state.resolution) === -1) state.resolution = opts[0];
+    const prices = currentPrices();
+    el.resolutions.innerHTML = '';
+    opts.forEach((r) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      const p = prices && prices.options ? prices.options.find((x) => x.resolution === r) : null;
+      const amount = p && (p.discountedPrice != null ? p.discountedPrice : p.price);
+      b.textContent = p && amount != null ? `${r} · $${Number(amount).toFixed(2)}` : r;
+      if (r === state.resolution) b.classList.add('active');
+      b.addEventListener('click', () => {
+        state.resolution = r;
+        renderResolutions();
+      });
+      el.resolutions.appendChild(b);
+    });
+    if (el.resNote) {
+      if (state.mode !== 'video') {
+        el.resNote.hidden = false;
+        el.resNote.textContent = 'كل درجات الجودة مجانية على الحركة المحلية — 1080p أبطأ شوية على الاستضافة المجانية.';
+      } else if (prices && prices.options && prices.options.some((o) => o.price != null)) {
+        const cur = (prices.options.find((o) => o.currency) || {}).currency || 'USD';
+        el.resNote.hidden = false;
+        el.resNote.textContent = `الأسعار من WaveSpeed لنفس المدة (${prices.duration}ث) بالـ${cur} — السعر النهائي بيتحدد وقت التوليد.`;
+      } else {
+        el.resNote.hidden = true;
+        el.resNote.textContent = '';
+      }
+    }
+  }
+
+  async function loadPrices() {
+    if (state.mode !== 'video') return;
+    const sel = selectedVideoModel();
+    if (!sel || !sel.configured) {
+      renderResolutions();
+      return;
+    }
+    if (state.prices[sel.id]) {
+      renderResolutions();
+      return;
+    }
+    try {
+      const r = await fetch(`/api/pricing?model=${encodeURIComponent(sel.id)}&duration=5`);
+      const d = await r.json();
+      if (d && d.options) {
+        state.prices[sel.id] = d;
+        renderResolutions();
+      }
+    } catch {
+      /* الأسعار اختيارية — من غيرها بنعرض الجودة بس */
+    }
   }
 
   const ASPECT_LABEL = { '1:1': 'مربع', '4:3': 'أفقي', '3:4': 'طولي', '16:9': 'عريض', '9:16': 'ستوري' };
@@ -133,7 +209,7 @@
     });
     const firstReady = vids.find((m) => m.configured);
     if (firstReady) el.videoProvider.value = firstReady.id;
-    el.videoProvider.addEventListener('change', renderMode);
+    el.videoProvider.addEventListener('change', () => { renderMode(); loadPrices(); });
 
     if (cfg.upload) {
       state.maxUploadMB = cfg.upload.maxMB || 10;
@@ -190,7 +266,9 @@
       }
       el.generate.disabled = !ok;
       el.generate.querySelector('.label').textContent = ok ? 'ولّد فيديو' : 'محتاج مفتاح (اختياري)';
+      loadPrices();
     }
+    renderResolutions();
   }
 
   el.tabs.addEventListener('click', (e) => {
@@ -230,6 +308,7 @@
       model: el.model.value,
       seed: el.seed.value ? Number(el.seed.value) : null,
       duration: 5,
+      resolution: state.resolution,
     };
     if (state.mode === 'video') {
       const sel = selectedVideoModel();
