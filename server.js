@@ -32,6 +32,11 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const FREE_IMAGE_INTERVAL_MS = Math.max(0, Number(process.env.MIN_IMAGE_INTERVAL_MS || 45000));
 const VIDEO_TIMEOUT_MS = Number(process.env.VIDEO_TIMEOUT_S || 600) * 1000;
+// صورة مرجعية: 10 ميجا كحد أقصى (يتغيّر من MAX_UPLOAD_MB)
+const MAX_UPLOAD_BYTES = Math.max(1, Number(process.env.MAX_UPLOAD_MB || 10)) * 1024 * 1024;
+const UPLOAD_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+// أقصى ضلع في فيديو الحركة السينمائية (بيفضل سريع على الاستضافة المجانية)
+const MOTION_MAX_EDGE = Math.max(256, Number(process.env.MOTION_MAX_EDGE || 1024));
 
 const ENV = {
   pollinationsToken: process.env.POLLINATIONS_TOKEN || process.env.POLLINATIONS_API_KEY || '',
@@ -41,6 +46,8 @@ const ENV = {
   replicateVideoModel: process.env.REPLICATE_VIDEO_MODEL || 'minimax/video-01',
   falVideoModel: process.env.FAL_VIDEO_MODEL || 'fal-ai/kling-video/v1.6/standard/text-to-video',
   hfImageModel: process.env.HF_IMAGE_MODEL || 'black-forest-labs/FLUX.1-schnell',
+  // اسم الحقل اللي بياخد الصورة في Replicate (minimax بيستخدم first_frame_image)
+  replicateImageField: process.env.REPLICATE_IMAGE_FIELD || '',
 };
 
 // ─────────────────────────── paths ───────────────────────────
@@ -96,6 +103,25 @@ function imageSize(buf) {
   if (!buf || buf.length < 24) return null;
   if (buf[0] === 0x89 && buf[1] === 0x50) {
     return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+    const fourcc = buf.toString('ascii', 12, 16);
+    try {
+      if (fourcc === 'VP8X' && buf.length >= 30) {
+        return { width: 1 + buf.readUIntLE(24, 3), height: 1 + buf.readUIntLE(27, 3) };
+      }
+      if (fourcc === 'VP8 ' && buf.length >= 30) {
+        const s = 23; // بعد 3 بايت frame tag
+        if (buf[s] === 0x9d && buf[s + 1] === 0x01 && buf[s + 2] === 0x2a) {
+          return { width: buf.readUInt16LE(s + 3) & 0x3fff, height: buf.readUInt16LE(s + 5) & 0x3fff };
+        }
+      }
+      if (fourcc === 'VP8L' && buf.length >= 25) {
+        const b = buf.readUInt32LE(21);
+        return { width: (b & 0x3fff) + 1, height: ((b >> 14) & 0x3fff) + 1 };
+      }
+    } catch { /* ignore */ }
+    return null;
   }
   if (buf[0] === 0xff && buf[1] === 0xd8) {
     let i = 2;
@@ -417,6 +443,16 @@ async function generateStill(job) {
 
 // ─────────────────────────── providers: video (key) ───────────────────────────
 
+/** input الـ Replicate — لو فيه صورة مرفوعة بنبعتها كأول فريم / مرجع */
+function replicateInput(job) {
+  const input = { prompt: job.prompt };
+  const img = job.sourceImage && job.sourceImage.publicUrl;
+  if (!img) return input;
+  const field = ENV.replicateImageField || (/minimax/i.test(ENV.replicateVideoModel) ? 'first_frame_image' : 'image');
+  input[field] = img;
+  return input;
+}
+
 async function replicateVideo(job) {
   const token = ENV.replicateToken;
   const [owner, name] = ENV.replicateVideoModel.split('/');
@@ -425,7 +461,7 @@ async function replicateVideo(job) {
   const create = await fetch(`https://api.replicate.com/v1/models/${owner}/${name}/predictions`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ input: { prompt: job.prompt } }),
+    body: JSON.stringify({ input: replicateInput(job) }),
     signal: AbortSignal.timeout(60000),
   });
   const created = await create.json().catch(() => ({}));
@@ -457,18 +493,26 @@ async function replicateVideo(job) {
 
 async function falVideo(job) {
   const key = ENV.falKey;
-  const submit = await fetch(`https://queue.fal.run/${ENV.falVideoModel}`, {
+  const img = job.sourceImage && job.sourceImage.publicUrl;
+  let model = ENV.falVideoModel;
+  const input = { prompt: job.prompt };
+  if (img) {
+    // موديلات fal بتفصل بين text-to-video و image-to-video
+    if (/text-to-video/.test(model)) model = model.replace('text-to-video', 'image-to-video');
+    input.image_url = img;
+  }
+  const submit = await fetch(`https://queue.fal.run/${model}`, {
     method: 'POST',
     headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ prompt: job.prompt }),
+    body: JSON.stringify(input),
     signal: AbortSignal.timeout(60000),
   });
   const s = await submit.json().catch(() => ({}));
   if (!submit.ok || !s.request_id) {
     throw new ProviderError(`fal.ai: ${submit.status} ${(s && s.detail) || 'خطأ في إنشاء المهمة'}`, 'fal_error');
   }
-  const statusUrl = s.status_url || `https://queue.fal.run/${ENV.falVideoModel}/requests/${s.request_id}/status`;
-  const responseUrl = s.response_url || `https://queue.fal.run/${ENV.falVideoModel}/requests/${s.request_id}`;
+  const statusUrl = s.status_url || `https://queue.fal.run/${model}/requests/${s.request_id}/status`;
+  const responseUrl = s.response_url || `https://queue.fal.run/${model}/requests/${s.request_id}`;
   job.note = 'fal.ai بيولّد الفيديو…';
   const deadline = Date.now() + VIDEO_TIMEOUT_MS;
   while (Date.now() < deadline) {
@@ -480,7 +524,7 @@ async function falVideo(job) {
       const out = await rr.json().catch(() => ({}));
       const video = (out.video && (out.video.url || out.video)) || (out.videos && out.videos[0] && out.videos[0].url);
       if (!video) throw new ProviderError('fal.ai رجّع نتيجة من غير رابط فيديو', 'fal_empty');
-      return saveRemoteVideo(video, job, { model: ENV.falVideoModel, provider: 'fal' });
+      return saveRemoteVideo(video, job, { model, provider: 'fal' });
     }
     if (st.status === 'FAILED' || st.status === 'ERROR') {
       throw new ProviderError('fal.ai: فشل التوليد', 'fal_failed');
@@ -579,7 +623,15 @@ async function runJob(job) {
   if (job.type === 'motion') {
     // local: still image + slow cinematic zoom → mp4 (no key needed)
     let still = null;
-    if (job.sourceId) {
+    if (job.sourceImage) {
+      // صورة رفعها المستخدم = أول فريم بدل ما نولّد صورة من النص
+      still = {
+        url: job.sourceImage.url,
+        file: path.basename(job.sourceImage.url),
+        width: job.sourceImage.width,
+        height: job.sourceImage.height,
+      };
+    } else if (job.sourceId) {
       const src = gallery.find((g) => g.id === job.sourceId);
       if (!src) throw new ProviderError('الصورة المطلوبة مش موجودة في المعرض', 'not_found');
       still = { url: src.url, file: path.basename(src.url), width: src.width, height: src.height };
@@ -587,10 +639,16 @@ async function runJob(job) {
       const img = await generateStill(job);
       still = { url: img.url, file: img.file, width: img.width, height: img.height };
     }
+    // مقاس الفيديو: نفس نسبة الصورة، وأقصى ضلع MOTION_MAX_EDGE
+    const srcW = Number(still.width) || 1024;
+    const srcH = Number(still.height) || 1024;
+    const k = Math.min(1, MOTION_MAX_EDGE / Math.max(srcW, srcH));
+    const outW = Math.max(2, Math.round(srcW * k));
+    const outH = Math.max(2, Math.round(srcH * k));
     job.note = 'بنعمل الحركة السينمائية…';
     const out = await cinematicMove(still.file, {
-      width: still.width || 1024,
-      height: still.height || 1024,
+      width: outW,
+      height: outH,
       seconds: job.duration || 5,
     });
     return {
@@ -654,6 +712,34 @@ function readBody(req, limit = 1024 * 64) {
   });
 }
 
+/** قراءة جسم الطلب كـ binary مع حد أقصى — بيكمّل التنزيل ويقطع الذاكرة عند الحد */
+function readBinary(req, limit) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    let tooLarge = false;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) { tooLarge = true; chunks.length = 0; return; }
+      if (!tooLarge) chunks.push(c);
+    });
+    req.on('end', () => {
+      if (tooLarge) return reject(Object.assign(new Error('too large'), { code: 'too_large' }));
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', reject);
+  });
+}
+
+/** نوع الصورة من البايتات نفسها (مش من الاسم ولا الـ content-type) */
+function sniffImage(buf) {
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return { ext: 'jpg', mime: 'image/jpeg' };
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return { ext: 'png', mime: 'image/png' };
+  if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return { ext: 'webp', mime: 'image/webp' };
+  return null;
+}
+
 function serveFile(res, filePath, { download = false, cache = 'no-cache' } = {}) {
   fs.stat(filePath, (err, st) => {
     if (err || !st.isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Not found'); }
@@ -677,7 +763,12 @@ function safeJoin(base, rel) {
 
 const CONFIG_PUBLIC = () => ({
   name: 'You Scene',
-  version: '1.0.0',
+  version: '1.1.0',
+  upload: {
+    maxMB: Math.round(MAX_UPLOAD_BYTES / 1048576),
+    types: UPLOAD_TYPES,
+    accepts: ['jpg', 'jpeg', 'png', 'webp'],
+  },
   image: {
     free: true,
     provider: ENV.hfToken ? 'pollinations + huggingface' : 'pollinations',
@@ -751,14 +842,84 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, Object.assign({ ok: true }, settingsStatus()));
     }
 
+    // ---- رفع صورة مرجعية (binary body، من غير مكتبات) ----
+    if (pathname === '/api/upload' && req.method === 'POST') {
+      let buf;
+      try {
+        buf = await readBinary(req, MAX_UPLOAD_BYTES);
+      } catch (err) {
+        if (err && err.code === 'too_large') {
+          return sendJson(res, 413, {
+            error: `الصورة أكبر من ${Math.round(MAX_UPLOAD_BYTES / 1048576)} ميجا. اختار صورة أصغر وحاول تاني.`,
+          });
+        }
+        return sendJson(res, 400, { error: 'مقدرناش نقرا الملف — جرّب تاني' });
+      }
+      if (!buf || !buf.length) return sendJson(res, 400, { error: 'مفيش صورة في الطلب' });
+
+      const kind = sniffImage(buf);
+      if (!kind) {
+        return sendJson(res, 415, { error: 'نوع الصورة مش مدعوم. المسموح: JPG أو PNG أو WebP' });
+      }
+      const size = imageSize(buf);
+      if (!size || !size.width || !size.height) {
+        return sendJson(res, 400, { error: 'الملف مش صورة سليمة — جرّب صورة تانية' });
+      }
+
+      const name = `upl_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}.${kind.ext}`;
+      await fs.promises.writeFile(path.join(OUT_DIR, name), buf);
+      const item = {
+        id: uid('img_'),
+        type: 'image',
+        kind: 'upload',
+        url: `/generated/${name}`,
+        poster: null,
+        prompt: 'صورة مرفوعة',
+        model: 'upload',
+        provider: 'upload',
+        width: size.width,
+        height: size.height,
+        duration: null,
+        seed: null,
+        bytes: buf.length,
+        createdAt: nowIso(),
+        uploaded: true,
+      };
+      gallery.unshift(item);
+      gallery = gallery.slice(0, 200);
+      saveGallery();
+      log('uploaded', name, `${size.width}x${size.height}`, buf.length, 'bytes');
+      return sendJson(res, 201, { image: item });
+    }
+
     if (pathname === '/api/generate' && req.method === 'POST') {
       const body = await readBody(req);
-      const prompt = String(body.prompt || '').trim();
       const type = ['image', 'video', 'motion'].includes(body.type) ? body.type : 'image';
+      let prompt = String(body.prompt || '').trim();
 
-      if (type !== 'motion' || !body.sourceId) {
+      // صورة مرجعية / أول فريم (جاية من /api/upload)
+      let sourceImage = null;
+      if (body.sourceId) {
+        const src = gallery.find((g) => g.id === String(body.sourceId));
+        if (!src) return sendJson(res, 404, { error: 'الصورة المرفوعة مش موجودة — ارفعها تاني' });
+        const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+        const host = req.headers.host || `localhost:${PORT}`;
+        sourceImage = {
+          id: src.id,
+          url: src.url,
+          publicUrl: `${proto}://${host}${src.url}`,
+          width: src.width || null,
+          height: src.height || null,
+        };
+      }
+
+      // مع صورة مرجعية: البرومبت اختياري في الحركة/الفيديو (مطلوب للتوليد من نص)
+      if (!sourceImage || type === 'image') {
         if (prompt.length < 3) return sendJson(res, 400, { error: 'البرومبت قصير جدًا' });
-        if (prompt.length > 2000) return sendJson(res, 400, { error: 'البرومبت طويل جدًا (2000 حرف كحد أقصى)' });
+      }
+      if (prompt.length > 2000) return sendJson(res, 400, { error: 'البرومبت طويل جدًا (2000 حرف كحد أقصى)' });
+      if (!prompt) {
+        prompt = type === 'video' ? 'subtle natural motion, cinematic camera move' : 'حركة سينمائية من صورة مرفوعة';
       }
 
       const aspect = ASPECTS[body.aspect] ? body.aspect : '1:1';
@@ -776,6 +937,7 @@ const server = http.createServer(async (req, res) => {
         seed,
         duration: Number(body.duration) || 5,
         sourceId: body.sourceId ? String(body.sourceId).slice(0, 80) : null,
+        sourceImage,
       });
 
       enqueue(job);

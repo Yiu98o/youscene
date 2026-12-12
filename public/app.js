@@ -30,15 +30,28 @@
     lbPrompt: $('#lbPrompt'),
     lbDownload: $('#lbDownload'),
     lbClose: $('#lbClose'),
+    dropzone: $('#dropzone'),
+    fileInput: $('#fileInput'),
+    dzEmpty: $('#dzEmpty'),
+    dzPreview: $('#dzPreview'),
+    previewImg: $('#previewImg'),
+    previewMeta: $('#previewMeta'),
+    removeUpload: $('#removeUpload'),
+    dzProgress: $('#dzProgress span'),
+    uploadMotion: $('#uploadMotion'),
+    recentList: $('#recentList'),
   };
 
   const state = {
-    mode: 'image',
+    mode: 'motion',
     aspect: '1:1',
     config: null,
     pollTimer: null,
     currentJob: null,
     busy: false,
+    upload: null,
+    uploading: false,
+    maxUploadMB: 10,
   };
 
   const ASPECT_LABEL = { '1:1': 'مربع', '4:3': 'أفقي', '3:4': 'طولي', '16:9': 'عريض', '9:16': 'ستوري' };
@@ -67,11 +80,13 @@
     }
     const cfg = state.config;
 
-    // provider pill
-    const freeSec = cfg.image.freeIntervalSeconds;
-    el.pill.querySelector('span').textContent = freeSec
-      ? `صور مجانية · صورة كل ${freeSec}ث`
-      : 'صور مجانية · بدون حدود';
+    // provider pill — أول حاجة لازم تبان: مجاني وبدون مفتاح
+    const paidReady = ((cfg.video && cfg.video.providers) || []).filter(
+      (p) => p.configured && p.id !== 'motion'
+    ).length;
+    el.pill.querySelector('span').textContent = paidReady
+      ? `مجاني · + ${paidReady} مزوّد اختياري`
+      : 'مجاني · بدون مفتاح';
 
     // aspects
     el.aspects.innerHTML = '';
@@ -106,6 +121,13 @@
       el.videoProvider.appendChild(o);
     });
 
+    if (cfg.upload) {
+      state.maxUploadMB = cfg.upload.maxMB || 10;
+      const note = $('#uploadNote');
+      if (note) note.textContent = `JPG · PNG · WebP — حتى ${state.maxUploadMB} ميجا`;
+    }
+    wireUpload();
+
     el.prompt.addEventListener('input', updateCount);
     updateCount();
     loadGallery();
@@ -113,38 +135,49 @@
   }
 
   /* ─────────── mode ─────────── */
+  function setMode(mode) {
+    state.mode = mode;
+    [...el.tabs.children].forEach((t) => t.classList.toggle('active', t.dataset.mode === mode));
+    renderMode();
+  }
+
   function renderMode() {
     const isVideo = state.mode === 'video';
+    const hasUpload = Boolean(state.upload);
     el.videoField.hidden = !isVideo;
 
     if (state.mode === 'image') {
-      el.hint.textContent = state.config && state.config.image.freeIntervalSeconds
-        ? `المزوّد المجاني بيسمح بصورة كل ${state.config.image.freeIntervalSeconds} ثانية — الاستوديو بيمشي بالدور لوحده.`
-        : 'الصور شغّالة من غير أي مفتاح.';
+      el.hint.textContent = hasUpload
+        ? 'الصورة المرفوعة بتتستخدم في «حركة سينمائية» أو «فيديو AI» — لو عايز صورة جديدة اكتب برومبت.'
+        : state.config && state.config.image.freeIntervalSeconds
+          ? `المزوّد المجاني بيسمح بصورة كل ${state.config.image.freeIntervalSeconds} ثانية — الاستوديو بيمشي بالدور لوحده.`
+          : 'الصور شغّالة من غير أي مفتاح.';
       el.generate.disabled = false;
       el.generate.querySelector('.label').textContent = 'ولّد صورة';
     } else if (state.mode === 'motion') {
-      el.hint.textContent = 'بنولّد الصورة الأول، بعدين بنعمل عليها حركة كاميرا سينمائية (ffmpeg محلي) — من غير أي مفتاح.';
+      el.hint.textContent = hasUpload
+        ? 'هنعمل الحركة على الصورة المرفوعة كأول فريم — ffmpeg محلي، مجاني ومن غير أي مفتاح.'
+        : 'بنولّد الصورة الأول وبعدين نعمل عليها حركة كاميرا سينمائية — ffmpeg محلي، مجاني ومن غير أي مفتاح. ارفع صورة لو عايز الحركة عليها.';
       el.generate.disabled = false;
-      el.generate.querySelector('.label').textContent = 'ولّد مشهد';
+      el.generate.querySelector('.label').textContent = hasUpload ? 'حركة على الصورة' : 'ولّد مشهد';
     } else {
       const configured = ((state.config && state.config.video.providers) || []).filter(
         (p) => p.configured && p.id !== 'motion'
       );
       el.hint.textContent = configured.length
-        ? 'الفيديو بالذكاء الاصطناعي بيشتغل على المزوّد اللي مفتاحه متظبط في .env.'
-        : 'مفيش مفتاح مزوّد فيديو متظبط. ضيف مفتاح Replicate أو fal.ai في ملف .env — أو استخدم «حركة سينمائية» اللي شغّالة من غير مفتاح.';
-      el.generate.disabled = false;
-      el.generate.querySelector('.label').textContent = 'ولّد فيديو';
+        ? hasUpload
+          ? 'المزوّد بياخد الصورة المرفوعة كأول فريم (image-to-video) ويحرّكها حسب البرومبت.'
+          : 'الفيديو بالذكاء الاصطناعي بيشتغل على المزوّد اللي مفتاحه متظبط في .env — ده اختياري تمامًا.'
+        : 'ده اختياري ومش مطلوب: محتاج مفتاح مزوّد مدفوع. كل حاجة تانية مجانية وشغّالة من غير أي مفتاح — استخدم «حركة سينمائية» أو «صورة من نص».';
+      el.generate.disabled = !configured.length;
+      el.generate.querySelector('.label').textContent = configured.length ? 'ولّد فيديو' : 'محتاج مفتاح (اختياري)';
     }
   }
 
   el.tabs.addEventListener('click', (e) => {
     const tab = e.target.closest('.tab');
     if (!tab) return;
-    [...el.tabs.children].forEach((t) => t.classList.toggle('active', t === tab));
-    state.mode = tab.dataset.mode;
-    renderMode();
+    setMode(tab.dataset.mode);
   });
 
   el.styles.addEventListener('click', (e) => {
@@ -165,7 +198,8 @@
   el.generate.addEventListener('click', async () => {
     if (state.busy) return;
     const prompt = el.prompt.value.trim();
-    if (prompt.length < 3) {
+    const needsPrompt = !(state.upload && state.mode !== 'image');
+    if (needsPrompt && prompt.length < 3) {
       el.prompt.focus();
       toast('اكتب وصف المشهد الأول');
       return;
@@ -179,6 +213,7 @@
       duration: 5,
     };
     if (state.mode === 'video') body.provider = el.videoProvider.value;
+    if (state.upload) body.sourceId = state.upload.id;
 
     state.busy = true;
     el.generate.disabled = true;
@@ -325,6 +360,7 @@
   }
 
   function renderGallery(items) {
+    renderRecent(items);
     el.galleryCount.textContent = items.length ? `${items.length} عنصر` : '';
     el.empty.hidden = items.length > 0;
     el.grid.innerHTML = '';
@@ -333,15 +369,20 @@
       tile.className = 'tile';
       const isVideo = it.type === 'video';
       tile.innerHTML = `
-        ${isVideo
-          ? `<video src="${it.url}" ${it.poster ? `poster="${it.poster}"` : ''} muted loop playsinline preload="metadata"></video>`
-          : `<img src="${it.url}" alt="" loading="lazy" />`}
-        <span class="badge">${isVideo ? 'فيديو' : 'صورة'}</span>
-        <div class="ov">
-          <p>${escapeHtml(it.prompt || '')}</p>
-          <a class="mini" href="${it.url}?download=1" download title="تحميل">↓</a>
+        <div class="thumb">
+          ${isVideo
+            ? `<video src="${it.url}" ${it.poster ? `poster="${it.poster}"` : ''} muted loop playsinline preload="metadata"></video>`
+            : `<img src="${it.url}" alt="" loading="lazy" />`}
+          <span class="badge">${it.uploaded ? 'مرفوعة' : isVideo ? 'فيديو' : 'صورة'}</span>
+        </div>
+        <div class="tile-body">
+          <p class="tile-title">${escapeHtml(it.prompt || 'بدون وصف')}</p>
+          <div class="tile-meta">
+            <span>${isVideo ? 'فيديو' : 'صورة'}${it.duration ? ` · ${it.duration}ث` : ''}${it.width ? ` · ${it.width}×${it.height}` : ''}</span>
+            <a class="mini" href="${it.url}?download=1" download title="تحميل">↓</a>
+          </div>
         </div>`;
-      tile.querySelector('.ov a').addEventListener('click', (e) => e.stopPropagation());
+      tile.querySelector('.tile-meta .mini').addEventListener('click', (e) => e.stopPropagation());
       tile.addEventListener('click', () => openLightbox(it));
       if (isVideo) {
         tile.addEventListener('mouseenter', () => tile.querySelector('video').play().catch(() => {}));
@@ -353,6 +394,23 @@
       }
       el.grid.appendChild(tile);
     });
+  }
+
+  function renderRecent(items) {
+    if (!el.recentList) return;
+    const recent = (items || []).slice(0, 4);
+    if (!recent.length) {
+      el.recentList.innerHTML = '<span class="empty-mini">لسه مفيش أعمال</span>';
+      return;
+    }
+    el.recentList.innerHTML = recent
+      .map(
+        (it) => `<a href="${it.url}" target="_blank" rel="noopener" title="${escapeHtml(it.prompt || '')}">
+          <img src="${it.type === 'video' ? it.poster || it.url : it.url}" alt="" />
+          <span>${escapeHtml((it.prompt || 'بدون وصف').slice(0, 28))}</span>
+        </a>`
+      )
+      .join('');
   }
 
   function openLightbox(it) {
@@ -371,6 +429,127 @@
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') el.lightbox.hidden = true;
   });
+
+  /* ─────────── upload (صورة مرجعية) ─────────── */
+  const UPLOAD_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+  const UPLOAD_EXT = /\.(jpe?g|png|webp)$/i;
+
+  function wireUpload() {
+    if (!el.dropzone) return;
+    el.dropzone.addEventListener('click', (e) => {
+      if (e.target.closest('#removeUpload') || e.target.closest('#uploadMotion')) return;
+      el.fileInput.click();
+    });
+    el.dropzone.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        el.fileInput.click();
+      }
+    });
+    el.fileInput.addEventListener('change', () => {
+      const f = el.fileInput.files && el.fileInput.files[0];
+      el.fileInput.value = '';
+      if (f) handleFile(f);
+    });
+    ['dragenter', 'dragover'].forEach((ev) =>
+      el.dropzone.addEventListener(ev, (e) => {
+        e.preventDefault();
+        el.dropzone.classList.add('drag');
+      })
+    );
+    ['dragleave', 'dragend'].forEach((ev) =>
+      el.dropzone.addEventListener(ev, () => el.dropzone.classList.remove('drag'))
+    );
+    el.dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      el.dropzone.classList.remove('drag');
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) handleFile(f);
+    });
+    el.removeUpload.addEventListener('click', (e) => {
+      e.stopPropagation();
+      clearUpload();
+      toast('اتشالت الصورة المرفوعة');
+    });
+    if (el.uploadMotion) {
+      el.uploadMotion.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!state.upload) return;
+        setMode('motion');
+        el.generate.click();
+      });
+    }
+  }
+
+  function handleFile(file) {
+    if (state.uploading) return;
+    const type = String(file.type || '').toLowerCase();
+    const okType = UPLOAD_TYPES.indexOf(type) !== -1 || (!type && UPLOAD_EXT.test(file.name || ''));
+    if (!okType) {
+      toast('نوع الملف مش مدعوم — JPG أو PNG أو WebP بس');
+      return;
+    }
+    const max = (state.maxUploadMB || 10) * 1024 * 1024;
+    if (file.size > max) {
+      toast(`الصورة ${(file.size / 1048576).toFixed(1)} ميجا — الحد ${Math.round(max / 1048576)} ميجا`);
+      return;
+    }
+    if (file.size < 512) {
+      toast('الملف فاضي أو تالف — جرّب صورة تانية');
+      return;
+    }
+    uploadFile(file);
+  }
+
+  async function uploadFile(file) {
+    state.uploading = true;
+    el.dropzone.classList.add('busy');
+    el.dzProgress.parentElement.hidden = false;
+    el.dzProgress.style.width = '30%';
+    try {
+      const r = await fetch('/api/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+      el.dzProgress.style.width = '75%';
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok || !data.image) throw new Error(data.error || 'الرفع فشل — جرّب تاني');
+      state.upload = data.image;
+      showPreview(data.image);
+      el.dzProgress.style.width = '100%';
+      toast('الصورة اتظبطت ✓');
+    } catch (err) {
+      clearUpload();
+      toast((err && err.message) || 'الرفع فشل — جرّب تاني');
+    } finally {
+      state.uploading = false;
+      el.dropzone.classList.remove('busy');
+      setTimeout(() => {
+        el.dzProgress.parentElement.hidden = true;
+        el.dzProgress.style.width = '0';
+      }, 600);
+    }
+  }
+
+  function showPreview(img) {
+    el.previewImg.src = img.url;
+    el.previewMeta.textContent = `${img.width}×${img.height} · ${(img.bytes / 1024).toFixed(0)} KB`;
+    el.dzEmpty.hidden = true;
+    el.dzPreview.hidden = false;
+    el.dropzone.classList.add('has-image');
+    renderMode();
+  }
+
+  function clearUpload() {
+    state.upload = null;
+    el.previewImg.removeAttribute('src');
+    el.previewMeta.textContent = '';
+    el.dzPreview.hidden = true;
+    el.dzEmpty.hidden = false;
+    el.dropzone.classList.remove('has-image');
+    renderMode();
+  }
 
   /* ─────────── utils ─────────── */
   function escapeHtml(s) {
