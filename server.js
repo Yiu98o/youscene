@@ -220,16 +220,17 @@ async function addToGallery(job) {
     createdAt: nowIso(),
   };
   // نسخة على التخزين الدائم (لو متظبط) — ومن غير ما نفشل الوظيفة لو الرفع وقع
-  if (storage.state.driver === 's3' && r.file) {
+  item.localUrl = item.url;
+  if (storage.state.durable && r.file) {
     try {
       const buf = await fs.promises.readFile(path.join(OUT_DIR, r.file));
       const mime = r.type === 'video' ? 'video/mp4' : 'image/jpeg';
-      const remote = await storage.put(r.file, buf, mime);
-      item.remoteUrl = remote;
-      item.storedOn = 's3';
-      if (remote) item.url = remote;
+      await storage.put(r.file, buf, mime);
+      item.storedOn = storage.state.driver;
+      item.storageKey = r.file;
+      // اللينك اللي بيتعرض للزائر بيعدي على السيرفر، والسيرفر بيعمل لينك موقّت للبكت الخاص
+      item.url = `/media/${r.file}`;
     } catch (err) {
-      item.remoteUrl = null;
       item.storedOn = 'disk-only';
       item.storageError = err.message;
       log('storage-error', job.id, err.code || '', err.message);
@@ -1434,7 +1435,7 @@ const server = http.createServer(async (req, res) => {
       const seed = Number.isFinite(Number(body.seed)) && Number(body.seed) > 0 ? Math.floor(Number(body.seed)) : null;
 
       // التخزين الدائم لو متظبط وواقع: نفشل بوضوح بدل ما نرجع للقرص المؤقت في السر
-      if (storage.state.driver === 's3' && storage.state.healthy === false) {
+      if (storage.state.durable && storage.state.healthy === false) {
         return sendJson(res, 503, {
           error: 'التخزين الدائم مش متاح دلوقتي، فمش هنسجّل الفيديو في مكان بيتمسح. ' + (storage.state.error || ''),
           code: 'storage_unavailable',
@@ -1488,6 +1489,17 @@ const server = http.createServer(async (req, res) => {
       const job = jobs.get(id);
       if (!job) return sendJson(res, 404, { error: 'not_found' });
       return sendJson(res, 200, { job: publicJob(job) });
+    }
+
+    // ---- media: لينك موقّت للتخزين الدائم، وإلا النسخة المحلية ----
+    if (pathname.startsWith('/media/')) {
+      const name = path.basename(pathname.replace('/media/', ''));
+      if (!/^[A-Za-z0-9._-]+$/.test(name)) { res.writeHead(400); return res.end('Bad path'); }
+      if (storage.state.durable && storage.state.healthy !== false) {
+        const signed = await storage.signedUrl(name, 3600).catch(() => null);
+        if (signed) { res.writeHead(302, { location: signed, 'cache-control': 'private, max-age=1800' }); return res.end(); }
+      }
+      return serveFile(res, path.join(OUT_DIR, name), { cache: 'private, max-age=600' });
     }
 
     // ---- static ----

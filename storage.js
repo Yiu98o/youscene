@@ -4,7 +4,10 @@
 const crypto = require('crypto');
 
 const ENV = {
-  driver: String(process.env.STORAGE_DRIVER || 'disk').toLowerCase(), // disk | s3
+  driver: String(process.env.STORAGE_DRIVER || 'disk').toLowerCase(), // disk | s3 | supabase
+  supabaseUrl: (process.env.SUPABASE_URL || '').replace(/\/+$/, ''),
+  supabaseKey: process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_KEY || '',
+  supabaseBucket: process.env.SUPABASE_BUCKET || '',
   endpoint: (process.env.S3_ENDPOINT || '').replace(/\/+$/, ''),
   region: process.env.S3_REGION || 'auto',
   bucket: process.env.S3_BUCKET || '',
@@ -13,10 +16,12 @@ const ENV = {
   publicBase: (process.env.S3_PUBLIC_BASE || '').replace(/\/+$/, ''),
 };
 
+const MODE = ENV.driver === 's3' ? 's3' : ENV.driver === 'supabase' ? 'supabase' : 'disk';
+
 const state = {
-  driver: ENV.driver === 's3' ? 's3' : 'disk',
-  durable: ENV.driver === 's3',
-  bucket: ENV.bucket || null,
+  driver: MODE,
+  durable: MODE !== 'disk',
+  bucket: MODE === 'supabase' ? (ENV.supabaseBucket || null) : (ENV.bucket || null),
   endpoint: ENV.endpoint || null,
   healthy: null, // null = لسه متفحصش
   error: null,
@@ -73,6 +78,29 @@ function signedHeaders({ method, key, body, contentType }) {
 }
 
 async function check() {
+  if (state.driver === 'supabase') {
+    if (!ENV.supabaseUrl || !ENV.supabaseKey || !ENV.supabaseBucket) {
+      state.healthy = false;
+      state.error = 'إعدادات التخزين الدائم ناقصة: SUPABASE_URL / SUPABASE_SECRET_KEY / SUPABASE_BUCKET';
+      state.lastCheck = new Date().toISOString();
+      return state;
+    }
+    try {
+      const res = await fetch(`${ENV.supabaseUrl}/storage/v1/bucket/${ENV.supabaseBucket}`, {
+        headers: { authorization: `Bearer ${ENV.supabaseKey}` },
+      });
+      if (res.ok) { state.healthy = true; state.error = null; }
+      else {
+        state.healthy = false;
+        state.error = `البكت مش متاح (${res.status}) — راجع المفتاح والاسم`;
+      }
+    } catch (err) {
+      state.healthy = false;
+      state.error = `مش قادر أوصل للتخزين: ${err.message}`;
+    }
+    state.lastCheck = new Date().toISOString();
+    return state;
+  }
   if (state.driver !== 's3') {
     state.healthy = null;
     state.error = null;
@@ -103,6 +131,27 @@ async function check() {
 }
 
 async function put(key, buffer, contentType) {
+  if (state.driver === 'supabase') {
+    const res = await fetch(`${ENV.supabaseUrl}/storage/v1/object/${ENV.supabaseBucket}/${key}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${ENV.supabaseKey}`,
+        'content-type': contentType || 'application/octet-stream',
+        'x-upsert': 'true',
+      },
+      body: buffer,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      state.healthy = false;
+      state.error = `رفع الملف فشل (${res.status}) ${text.slice(0, 200)}`;
+      throw Object.assign(new Error(state.error), { code: 'storage_upload_failed' });
+    }
+    state.uploaded += 1;
+    state.healthy = true;
+    state.error = null;
+    return { key, driver: 'supabase' };
+  }
   if (state.driver !== 's3') throw Object.assign(new Error('التخزين الدائم مش مفعّل'), { code: 'storage_not_configured' });
   const req = signedHeaders({ method: 'PUT', key, body: buffer, contentType });
   const res = await fetch(req.url, { method: 'PUT', headers: req.headers, body: buffer });
@@ -116,6 +165,22 @@ async function put(key, buffer, contentType) {
   state.healthy = true;
   state.error = null;
   return publicUrl(key);
+}
+
+// لينك موقّت للقراءة (البكت مش عام) — الافتراضي ساعة
+async function signedUrl(key, expiresIn = 3600) {
+  if (state.driver === 'supabase') {
+    const res = await fetch(`${ENV.supabaseUrl}/storage/v1/object/sign/${ENV.supabaseBucket}/${key}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ENV.supabaseKey}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ expiresIn }),
+    });
+    if (!res.ok) return null;
+    const j = await res.json().catch(() => null);
+    if (!j || !j.signedURL) return null;
+    return `${ENV.supabaseUrl}/storage/v1${j.signedURL}`;
+  }
+  return null;
 }
 
 function publicUrl(key) {
@@ -136,4 +201,4 @@ function info() {
   };
 }
 
-module.exports = { ENV, state, configured, check, put, publicUrl, info };
+module.exports = { ENV, state, configured, check, put, publicUrl, signedUrl, info };
