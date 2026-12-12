@@ -128,7 +128,7 @@
       const o = document.createElement('option');
       o.value = m.id;
       // بنسيب الخيار قابل للاختيار عشان يبان في القايمة، والتوليد نفسه بيتقفل لو مفيش مفتاح
-      o.textContent = `${m.label} · ${m.configured ? 'جاهز' : 'محتاج مفتاح'}`;
+      o.textContent = `${m.label} · ${m.configured ? (m.via ? `جاهز · ${m.via}` : 'جاهز') : 'محتاج مفتاح'}`;
       el.videoProvider.appendChild(o);
     });
     const firstReady = vids.find((m) => m.configured);
@@ -182,11 +182,11 @@
         : ok
           ? hasUpload
             ? `${sel.label} بياخد الصورة المرفوعة كأول فريم (image-to-video) ويحرّكها حسب البرومبت.`
-            : `${sel.label} جاهز بمفتاحه. ده اختياري — الحركة السينمائية المجانية موجودة في تاب تاني.`
-          : `${sel.label} محتاج مفتاح (${sel.keyName || 'API key'}). ده اختياري تمامًا ومش مطلوب — «حركة سينمائية» المجانية شغّالة من غير أي مفتاح.`;
+            : `${sel.label} جاهز عبر ${sel.via || 'المزوّد'}. ده اختياري — الحركة السينمائية المجانية موجودة في تاب تاني.`
+          : `${sel.label} محتاج مفتاح (${(sel.keys && sel.keys.join(' أو ')) || sel.keyName || 'API key'}). ده اختياري تمامًا ومش مطلوب — «حركة سينمائية» المجانية شغّالة من غير أي مفتاح.`;
       if (el.keyNote) {
         el.keyNote.hidden = ok || !sel;
-        el.keyNote.textContent = !ok && sel ? `محتاج مفتاح ${sel.keyName || 'API key'} — اختياري` : '';
+        el.keyNote.textContent = !ok && sel ? `محتاج مفتاح ${(sel.keys && sel.keys[0]) || sel.keyName || 'API key'} — اختياري` : '';
       }
       el.generate.disabled = !ok;
       el.generate.querySelector('.label').textContent = ok ? 'ولّد فيديو' : 'محتاج مفتاح (اختياري)';

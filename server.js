@@ -48,6 +48,8 @@ const ENV = {
   hfImageModel: process.env.HF_IMAGE_MODEL || 'black-forest-labs/FLUX.1-schnell',
   // اسم الحقل اللي بياخد الصورة في Replicate (minimax بيستخدم first_frame_image)
   replicateImageField: process.env.REPLICATE_IMAGE_FIELD || '',
+  // WaveSpeed — مزوّد واحد بيربط Kling / Seedance / MiniMax H3
+  wavespeedKey: process.env.WAVESPEED_API_KEY || '',
 };
 
 // ─────────────────────────── paths ───────────────────────────
@@ -538,7 +540,66 @@ async function falVideo(job) {
   return falQueue({ key, model, input, job, label: 'fal.ai' });
 }
 
-/** موديل فيديو باسمه (Kling 4 / Seedance 1.5 / LTX 2 / MiniMax H3) — بيتفعّل بمفتاحه بس */
+/** WaveSpeed: مزوّد واحد لـ MiniMax H3 / Kling 4.0 / Seedance 2.5 (Bearer WAVESPEED_API_KEY) */
+async function wavespeedVideo(job, def) {
+  const key = wavespeedKey();
+  const ws = def.wavespeed || {};
+  if (!key) {
+    throw new ProviderError(
+      `مفتاح WaveSpeed مش متظبط (WAVESPEED_API_KEY). ${def.label} اختياري — الحركة السينمائية المجانية شغّالة من غير أي مفتاح.`,
+      'no_key'
+    );
+  }
+  const withImage = Boolean(job.sourceImage && job.sourceImage.publicUrl);
+  const model = (withImage ? ws.i2v : ws.t2v) || ws.t2v;
+  if (!model) throw new ProviderError(`مفيش endpoint متظبط لـ${def.label} على WaveSpeed`, 'config_error');
+
+  const input = { prompt: job.prompt };
+  if (withImage) input.image = job.sourceImage.publicUrl;
+  const resolution = process.env.WAVESPEED_RESOLUTION || ws.resolution;
+  if (resolution) input.resolution = resolution;
+  const wantDur = Math.round(Number(job.duration) || 5);
+  input.duration = Math.min(ws.durMax || wantDur, Math.max(ws.durMin || 3, wantDur));
+
+  // مرة واحدة بس: الوثائق بتحذّر إن إعادة الإرسال ممكن تتحسب مرتين
+  const submit = await fetch(`https://api.wavespeed.ai/api/v3/${model}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+    signal: AbortSignal.timeout(60000),
+  });
+  const body = await submit.json().catch(() => ({}));
+  const task = body && body.data;
+  if (!submit.ok || !task || !task.id) {
+    const msg = (body && (body.message || (body.data && body.data.error))) || `HTTP ${submit.status}`;
+    throw new ProviderError(`WaveSpeed (${def.label}): ${String(msg).slice(0, 200)}`, 'wavespeed_error');
+  }
+  job.note = `WaveSpeed (${def.label}) بيولّد الفيديو…`;
+  const resultUrl = (task.urls && task.urls.get) || `https://api.wavespeed.ai/api/v3/predictions/${task.id}/result`;
+  const deadline = Date.now() + VIDEO_TIMEOUT_MS;
+  let lastStatus = task.status || 'created';
+  while (Date.now() < deadline) {
+    await sleep(4000);
+    const pr = await fetch(resultUrl, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(30000) });
+    // أخطاء مؤقتة: نكمّل الاستعلام بدل ما نفشّل المهمة
+    if ([429, 500, 502, 503, 504].includes(pr.status)) continue;
+    const p = await pr.json().catch(() => ({}));
+    const d = (p && p.data) || {};
+    if (d.status) lastStatus = d.status;
+    if (d.status === 'completed') {
+      const out = Array.isArray(d.outputs) ? d.outputs[0] : d.outputs;
+      if (!out) throw new ProviderError(`WaveSpeed (${def.label}) رجّع نتيجة من غير فيديو`, 'wavespeed_empty');
+      return saveRemoteVideo(out, job, { model, provider: 'wavespeed' });
+    }
+    if (['failed', 'cancelled', 'timeout', 'deleted'].includes(d.status)) {
+      const em = d.error || d.message || 'فشل التوليد';
+      throw new ProviderError(`WaveSpeed (${def.label}): ${String(em).slice(0, 200)}`, 'wavespeed_failed');
+    }
+  }
+  throw new ProviderError(`WaveSpeed (${def.label}) أخد وقت أطول من المسموح (${lastStatus})`, 'timeout');
+}
+
+/** موديل فيديو باسمه (Kling / Seedance / LTX / MiniMax) — بيتفعّل بمفتاحه بس */
 async function falModelVideo(job, def) {
   const key = modelKey(def);
   if (!key) {
@@ -631,6 +692,8 @@ async function runJob(job) {
 
   if (job.type === 'video') {
     const def = modelById(job.provider);
+    const route = def ? activeRoute(def) : null;
+    if (route && route.host === 'wavespeed') return await wavespeedVideo(job, def);
     if (def && def.host === 'fal' && def.id !== 'fal') return await falModelVideo(job, def);
     const provider = (def && def.host) || job.provider || (ENV.replicateToken ? 'replicate' : ENV.falKey ? 'fal' : '');
     if (provider === 'replicate') {
@@ -802,16 +865,24 @@ const CONFIG_PUBLIC = () => ({
     models: ENV.hfToken ? ['sana', 'flux', ENV.hfImageModel] : ['sana'],
   },
   video: {
-    models: VIDEO_MODELS.map((m) => ({
-      id: m.id,
-      label: m.label,
-      free: Boolean(m.free),
-      configured: m.free ? Boolean(ffmpegBin()) : Boolean(modelKey(m)),
-      keyName: m.keyEnv || null,
-      note: m.free
-        ? 'مجاني — ffmpeg محلي بدون أي مفتاح'
-        : `اختياري — محتاج مفتاح ${m.keyEnv}${m.host === 'fal' && m.keyEnv !== 'FAL_KEY' ? ' أو FAL_KEY' : ''}`,
-    })),
+    models: VIDEO_MODELS.map((m) => {
+      const route = activeRoute(m);
+      const keys = modelKeyNames(m);
+      return {
+        id: m.id,
+        label: m.label,
+        free: Boolean(m.free),
+        configured: m.free ? Boolean(ffmpegBin()) : Boolean(route),
+        via: route ? route.label : null,
+        keys,
+        keyName: keys[0] || null,
+        note: m.free
+          ? 'مجاني — ffmpeg محلي بدون أي مفتاح'
+          : route
+            ? `جاهز عبر ${route.label}`
+            : `اختياري — محتاج ${keys.join(' أو ')}`,
+      };
+    }),
     providers: [
       { id: 'replicate', label: 'Replicate', configured: Boolean(ENV.replicateToken), model: ENV.replicateVideoModel },
       { id: 'fal', label: 'fal.ai', configured: Boolean(ENV.falKey), model: ENV.falVideoModel },
@@ -826,20 +897,49 @@ const CONFIG_PUBLIC = () => ({
 const VIDEO_MODELS = [
   { id: 'motion', label: 'حركة سينمائية (مجانية)', host: 'local', free: true },
   {
+    id: 'minimax',
+    label: 'MiniMax H3',
+    host: 'fal',
+    keyEnv: 'MINIMAX_API_KEY',
+    t2v: 'minimax/h3/text-to-video',
+    i2v: 'minimax/h3/image-to-video',
+    wavespeed: {
+      t2v: 'wavespeed-ai/minimax-h3/text-to-video',
+      i2v: 'wavespeed-ai/minimax-h3/image-to-video',
+      resolution: '480p',
+      durMin: 3,
+      durMax: 15,
+    },
+  },
+  {
     id: 'kling',
-    label: 'Kling 4',
+    label: 'Kling 4.0',
     host: 'fal',
     keyEnv: 'KLING_API_KEY',
     t2v: 'kling/v4/text-to-video',
     i2v: 'kling/v4/image-to-video',
+    wavespeed: {
+      t2v: 'kwaivgi/kling-v4.0/text-to-video',
+      i2v: 'kwaivgi/kling-v4.0/image-to-video',
+      resolution: '720p',
+      durMin: 3,
+      durMax: 30,
+    },
   },
   {
     id: 'seedance',
-    label: 'Seedance 1.5',
+    label: 'Seedance 2.5',
     host: 'fal',
     keyEnv: 'SEEDANCE_API_KEY',
     t2v: 'fal-ai/bytedance/seedance/v1.5/pro/text-to-video',
     i2v: 'fal-ai/bytedance/seedance/v1.5/pro/image-to-video',
+    wavespeed: {
+      t2v: 'bytedance/seedance-2.5/text-to-video',
+      i2v: 'bytedance/seedance-2.5/image-to-video',
+      resolution: '480p',
+      durMin: 4,
+      durMax: 30,
+    },
   },
   {
     id: 'ltx',
@@ -848,14 +948,6 @@ const VIDEO_MODELS = [
     keyEnv: 'LTX_API_KEY',
     t2v: 'fal-ai/ltx-2-19b/text-to-video',
     i2v: 'fal-ai/ltx-2-19b/image-to-video',
-  },
-  {
-    id: 'minimax',
-    label: 'MiniMax H3',
-    host: 'fal',
-    keyEnv: 'MINIMAX_API_KEY',
-    t2v: 'minimax/h3/text-to-video',
-    i2v: 'minimax/h3/image-to-video',
   },
   {
     id: 'replicate',
@@ -884,6 +976,28 @@ function modelKey(def) {
   if (own) return own;
   if (def.host === 'fal') return ENV.falKey || '';
   return '';
+}
+
+function wavespeedKey() {
+  return ENV.wavespeedKey || '';
+}
+
+/** المسار اللي هيتنفّذ فعلًا: WaveSpeed لو مفتاحه موجود، وإلا مفتاح المزوّد الأصلي */
+function activeRoute(def) {
+  if (!def || def.free) return null;
+  if (def.wavespeed && wavespeedKey()) return { host: 'wavespeed', key: wavespeedKey(), label: 'WaveSpeed' };
+  const k = modelKey(def);
+  if (k) return { host: def.host, key: k, label: def.host === 'replicate' ? 'Replicate' : 'fal' };
+  return null;
+}
+
+/** أسماء المفاتيح المقبولة للموديل (بالأولوية) — للعرض في الواجهة */
+function modelKeyNames(def) {
+  const keys = [];
+  if (def.wavespeed) keys.push('WAVESPEED_API_KEY');
+  if (def.keyEnv) keys.push(def.keyEnv);
+  if (def.host === 'fal' && def.keyEnv !== 'FAL_KEY') keys.push('FAL_KEY');
+  return keys.filter((k, i) => keys.indexOf(k) === i);
 }
 
 /** endpoint الموديل مع إمكانية تغييره من env (مثال: KLING_MODEL / KLING_I2V_MODEL) */
