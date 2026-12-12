@@ -3,51 +3,42 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>You Scene — استوديو الصور والفيديو</title>
+<title>OpenVideo Studio — free-first AI video</title>
 <meta name="description" content="You Scene — استوديو توليد صور وفيديو بالذكاء الاصطناعي. صور مجانية بدون مفتاح، حركة سينمائية من صورتك، وفيديو AI عبر مزوّدين بمفتاح." />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='26' fill='%2317181c'/%3E%3Ctext x='50' y='64' font-family='Helvetica,Arial' font-size='38' font-weight='700' fill='%23ffffff' text-anchor='middle'%3EYS%3C/text%3E%3C/svg%3E" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@300;400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="/styles.css?v=1.1.5" />
+<link rel="stylesheet" href="/styles.css?v=1.2.0" />
 </head>
 <body>
 <div class="shell">
-
-  <aside class="side">
-    <div class="brand">
-      <div class="mark">YS</div>
-      <div class="brand-text">
-        <h1>You<span>Scene</span></h1>
-        <p>استوديو التوليد البصري</p>
-      </div>
-    </div>
-
-    <span class="pill" id="providerPill"><i class="dot"></i><span>بيتحمّل…</span></span>
-
-    <nav class="nav">
-      <p class="side-label">الاستوديو</p>
-      <div class="tabs" id="tabs" role="tablist">
-        <button class="tab active" data-mode="motion" role="tab">حركة سينمائية <b class="tag">مجاني</b></button>
-        <button class="tab" data-mode="image" role="tab">صورة من نص <b class="tag">مجاني</b></button>
-        <button class="tab" data-mode="video" role="tab">فيديو AI <b class="tag alt">متقدم</b></button>
-      </div>
-
-      <p class="side-label">مساحتي</p>
-      <a class="side-item" href="#gallery">المعرض</a>
-      <a class="side-item" href="/settings">المفاتيح</a>
-
-      <p class="side-label">الأخير</p>
-      <div class="recent" id="recentList"></div>
+  <header class="topnav">
+    <div class="nav-brand"><span class="mark">OV</span><span class="nav-title">OpenVideo <b>Studio</b></span></div>
+    <nav class="nav-links" id="navLinks">
+      <a href="#studio" class="nav-link active" data-page="studio" data-i18n="nav.studio">الاستوديو</a>
+      <a href="#library" class="nav-link" data-page="library" data-i18n="nav.library">المكتبة</a>
+      <a href="#models" class="nav-link" data-page="models" data-i18n="nav.models">موديلات الفيديو</a>
+      <a href="#settings" class="nav-link" data-page="settings" data-i18n="nav.settings">الإعدادات</a>
     </nav>
-
-    <div class="side-foot">
-      <span>نسخة 1.1</span>
-      <span>ffmpeg · pollinations</span>
+    <div class="nav-right">
+      <span class="freemode" id="freeModeBadge" data-i18n="freeMode.on">FREE MODE شغّال</span>
+      <button class="lang-btn" id="langBtn" type="button">EN</button>
     </div>
-  </aside>
+  </header>
+
+
 
   <main class="main">
+    <section id="page-studio" class="page">
+    <div class="studio-bar">
+      <div class="tabs" id="tabs" role="tablist">
+        <button class="tab active" data-mode="motion" role="tab" data-i18n="tab.motion">حركة سينمائية · مجاني</button>
+        <button class="tab" data-mode="image" role="tab" data-i18n="tab.image">صورة من نص · مجاني</button>
+        <button class="tab" data-mode="video" role="tab" data-i18n="tab.video">فيديو AI · متقدم</button>
+      </div>
+      <span class="pill" id="providerPill"><i class="dot"></i><span>بيتحمّل…</span></span>
+    </div>
     <header class="hero">
       <span class="free-badge"><i class="dot"></i>مجاني 100% — من غير مفتاح ولا تسجيل</span>
       <h2>فكرتك تطلع <span class="grad">مشهد</span>.</h2>
@@ -142,6 +133,35 @@
       <p class="empty" id="empty">لسه مفيش حاجة هنا. اكتب برومبت واضغط «ولّد»، أو ارفع صورة وابدأ منها.</p>
     </section>
 
+    </section>
+
+    <section id="page-library" class="page" hidden>
+      <header class="page-head">
+        <h2 data-i18n="library.title">المكتبة</h2>
+        <p class="sub" data-i18n="library.sub">كل اللي اتولّد على السيرفر ده. القرص مؤقت على الخطة المجانية، فالتخزين الدائم لسه محتاج إعداد.</p>
+      </header>
+      <div class="storage-note" id="storageNote"></div>
+      <div class="grid" id="libraryGrid"></div>
+      <p class="empty" id="libraryEmpty" data-i18n="library.empty">لسه مفيش فيديوهات. ابدأ من الاستوديو.</p>
+    </section>
+
+    <section id="page-models" class="page" hidden>
+      <header class="page-head">
+        <h2 data-i18n="models.title">موديلات الفيديو</h2>
+        <p class="sub" data-i18n="models.sub">سجل من ملف بيانات (data/models.json) — بيتحدّث من غير ما نعيد بناء الموقع. الحالة وتاريخ آخر تحقق لكل موديل.</p>
+      </header>
+      <div class="legend" id="statusLegend"></div>
+      <div class="models" id="modelsList"></div>
+    </section>
+
+    <section id="page-settings" class="page" hidden>
+      <header class="page-head">
+        <h2 data-i18n="settings.title">الإعدادات</h2>
+        <p class="sub" data-i18n="settings.sub">حالة النظام: FREE MODE، التخزين، وسجل الموديلات.</p>
+      </header>
+      <div class="card pad" id="settingsBody"></div>
+    </section>
+
     <footer class="foot">
       <span>You Scene · استوديو التوليد البصري</span>
       <span class="muted">الصور: Pollinations (مجاني) · الحركة: ffmpeg محلي · الفيديو: Replicate / fal.ai (بمفتاح)</span>
@@ -162,6 +182,6 @@
 
 <div class="toast" id="toast" hidden></div>
 
-<script src="/app.js?v=1.1.5"></script>
+<script src="/app.js?v=1.2.0"></script>
 </body>
 </html>

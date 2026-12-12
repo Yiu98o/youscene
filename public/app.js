@@ -43,6 +43,15 @@
     keyNote: $('#keyNote'),
     resolutions: $('#resolutions'),
     resNote: $('#resNote'),
+    navLinks: $('#navLinks'),
+    langBtn: $('#langBtn'),
+    freeModeBadge: $('#freeModeBadge'),
+    libraryGrid: $('#libraryGrid'),
+    libraryEmpty: $('#libraryEmpty'),
+    storageNote: $('#storageNote'),
+    modelsList: $('#modelsList'),
+    statusLegend: $('#statusLegend'),
+    settingsBody: $('#settingsBody'),
   };
 
   const state = {
@@ -52,6 +61,8 @@
     pollTimer: null,
     currentJob: null,
     busy: false,
+    lang: (localStorage.getItem('ovs.lang') || 'ar'),
+    registry: null,
     resolution: '720p',
     prices: {},
     upload: null,
@@ -224,6 +235,8 @@
       if (note) note.textContent = `JPG · PNG · WebP — حتى ${state.maxUploadMB} ميجا`;
     }
     wireUpload();
+    applyLang();
+    route();
 
     el.prompt.addEventListener('input', updateCount);
     updateCount();
@@ -259,9 +272,12 @@
       el.generate.querySelector('.label').textContent = hasUpload ? 'حركة على الصورة' : 'ولّد مشهد';
     } else {
       const sel = selectedVideoModel();
-      const ok = Boolean(sel && sel.configured);
+      const freeBlocked = Boolean(sel && sel.blocked);
+      const ok = Boolean(sel && sel.configured && !freeBlocked);
       el.hint.textContent = !sel
         ? 'مفيش موديلات فيديو متاحة. كل حاجة مجانية شغّالة من غير مفتاح — استخدم «حركة سينمائية».'
+        : freeBlocked
+          ? `FREE MODE شغّال: ${sel.label} مش هيتبعت للمزوّد. ${(sel.blockReason && (sel.blockReason[state.lang] || sel.blockReason.ar)) || ''}`
         : ok
           ? hasUpload
             ? `${sel.label} بياخد الصورة المرفوعة كأول فريم (image-to-video) ويحرّكها حسب البرومبت.`
@@ -269,7 +285,13 @@
           : `${sel.label} محتاج مفتاح (${(sel.keys && sel.keys.join(' أو ')) || sel.keyName || 'API key'}). ده اختياري تمامًا ومش مطلوب — «حركة سينمائية» المجانية شغّالة من غير أي مفتاح.`;
       if (el.keyNote) {
         el.keyNote.hidden = ok || !sel;
-        el.keyNote.textContent = !ok && sel ? `محتاج مفتاح ${(sel.keys && sel.keys[0]) || sel.keyName || 'API key'} — اختياري` : '';
+        el.keyNote.textContent = !sel
+          ? ''
+          : freeBlocked
+            ? 'FREE MODE مقفول على المدفوع'
+            : ok
+              ? ''
+              : `محتاج مفتاح ${(sel.keys && sel.keys[0]) || sel.keyName || 'API key'} — اختياري`;
       }
       el.generate.disabled = !ok;
       el.generate.querySelector('.label').textContent = ok ? 'ولّد فيديو' : 'محتاج مفتاح (اختياري)';
@@ -679,6 +701,195 @@
       toast('مش قادر أنسخ — انسخه يدوي');
     }
   }
+
+
+  /* ─────────── shell: i18n + routing ─────────── */
+  const I18N = {
+    ar: {
+      'nav.studio': 'الاستوديو', 'nav.library': 'المكتبة', 'nav.models': 'موديلات الفيديو', 'nav.settings': 'الإعدادات',
+      'tab.motion': 'حركة سينمائية · مجاني', 'tab.image': 'صورة من نص · مجاني', 'tab.video': 'فيديو AI · متقدم',
+      'freeMode.on': 'FREE MODE شغّال', 'freeMode.off': 'FREE MODE مقفول',
+      'library.title': 'المكتبة', 'library.sub': 'كل اللي اتولّد على السيرفر ده. القرص مؤقت على الخطة المجانية، فالتخزين الدائم لسه محتاج إعداد.',
+      'library.empty': 'لسه مفيش فيديوهات. ابدأ من الاستوديو.',
+      'models.title': 'موديلات الفيديو', 'models.sub': 'سجل من ملف بيانات (data/models.json) — بيتحدّث من غير ما نعيد بناء الموقع. الحالة وتاريخ آخر تحقق لكل موديل.',
+      'settings.title': 'الإعدادات', 'settings.sub': 'حالة النظام: FREE MODE، التخزين، وسجل الموديلات.',
+      'status.FREE_LOCAL': 'مجاني محلي', 'status.FREE_QUOTA_AVAILABLE': 'حصة مجانية متاحة', 'status.TRIAL_CREDITS': 'رصيد تجربة',
+      'status.USER_API_KEY_REQUIRED': 'محتاج مفتاحك', 'status.PAID_API': 'مدفوع', 'status.UNAVAILABLE': 'غير متاح', 'status.NEEDS_VERIFICATION': 'محتاج تحقق',
+      'label.modes': 'الأنماط', 'label.res': 'الدقة', 'label.duration': 'المدة', 'label.license': 'الترخيص', 'label.gpu': 'GPU',
+      'label.verified': 'آخر تحقق', 'label.never': 'لسه', 'label.blocked': 'ممنوع دلوقتي',
+      'storage.title': 'التخزين', 'storage.driver': 'السواق', 'storage.durable': 'دائم', 'storage.planned': 'الخطة',
+      'yes': 'أيوه', 'no': 'لأ', 'freeMode.label': 'FREE MODE', 'models.count': 'موديل في السجل', 'updated': 'آخر تحديث',
+    },
+    en: {
+      'nav.studio': 'Studio', 'nav.library': 'Library', 'nav.models': 'Video models', 'nav.settings': 'Settings',
+      'tab.motion': 'Cinematic motion · Free', 'tab.image': 'Text to image · Free', 'tab.video': 'AI video · Advanced',
+      'freeMode.on': 'FREE MODE on', 'freeMode.off': 'FREE MODE off',
+      'library.title': 'Library', 'library.sub': 'Everything generated on this server. Disk is ephemeral on the free tier, so durable storage still needs setup.',
+      'library.empty': 'No videos yet. Start in the studio.',
+      'models.title': 'Video models', 'models.sub': 'Registry loaded from data/models.json — editable without a rebuild. Each model carries a status and a last-verified date.',
+      'settings.title': 'Settings', 'settings.sub': 'System state: FREE MODE, storage, and the model registry.',
+      'status.FREE_LOCAL': 'Free local', 'status.FREE_QUOTA_AVAILABLE': 'Free quota', 'status.TRIAL_CREDITS': 'Trial credits',
+      'status.USER_API_KEY_REQUIRED': 'Needs your key', 'status.PAID_API': 'Paid API', 'status.UNAVAILABLE': 'Unavailable', 'status.NEEDS_VERIFICATION': 'Needs verification',
+      'label.modes': 'Modes', 'label.res': 'Resolution', 'label.duration': 'Duration', 'label.license': 'License', 'label.gpu': 'GPU',
+      'label.verified': 'Last verified', 'label.never': 'never', 'label.blocked': 'Blocked now',
+      'storage.title': 'Storage', 'storage.driver': 'Driver', 'storage.durable': 'Durable', 'storage.planned': 'Planned',
+      'yes': 'yes', 'no': 'no', 'freeMode.label': 'FREE MODE', 'models.count': 'models in registry', 'updated': 'Updated',
+    },
+  };
+
+  function t(key) {
+    const dict = I18N[state.lang] || I18N.ar;
+    return dict[key] || I18N.ar[key] || key;
+  }
+
+  function applyLang() {
+    document.documentElement.lang = state.lang;
+    document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
+    document.querySelectorAll('[data-i18n]').forEach((n) => {
+      const v = t(n.getAttribute('data-i18n'));
+      if (v) n.textContent = v;
+    });
+    if (el.langBtn) el.langBtn.textContent = state.lang === 'ar' ? 'EN' : 'ع';
+    renderShellPages();
+  }
+
+  function route() {
+    const page = (location.hash || '#studio').replace('#', '') || 'studio';
+    document.querySelectorAll('.page').forEach((p) => (p.hidden = p.id !== 'page-' + page));
+    document.querySelectorAll('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.page === page));
+    if (page === 'models') loadRegistry();
+    if (page === 'library') renderLibrary();
+    if (page === 'settings') renderSettings();
+    window.scrollTo(0, 0);
+  }
+
+  function renderShellPages() {
+    if (el.freeModeBadge && state.config) {
+      el.freeModeBadge.textContent = state.config.freeMode ? t('freeMode.on') : t('freeMode.off');
+      el.freeModeBadge.classList.toggle('off', !state.config.freeMode);
+    }
+    renderSettings();
+    renderModels();
+    renderLibrary();
+  }
+
+  async function loadRegistry() {
+    try {
+      state.registry = await (await fetch('/api/registry')).json();
+    } catch {
+      return;
+    }
+    renderModels();
+  }
+
+  function renderModels() {
+    if (!el.modelsList) return;
+    const reg = state.registry;
+    if (!reg) {
+      el.modelsList.innerHTML = '<p class="empty">…</p>';
+      return;
+    }
+    if (el.statusLegend) {
+      el.statusLegend.innerHTML = (reg.statusVocabulary || [])
+        .map((st) => `<span class="status-chip s-${st.toLowerCase()}">${st}</span>`)
+        .join('');
+    }
+    el.modelsList.innerHTML = reg.models
+      .map((m) => {
+        const note = m.costNote ? m.costNote[state.lang] || m.costNote.ar : '';
+        const limits = m.limits ? m.limits[state.lang] || m.limits.ar : '';
+        const blocked = m.available ? '' : `<span class="blocked">${t('label.blocked')}: ${m.blockedReason || ''}</span>`;
+        return `<article class="model-card">
+          <div class="model-top">
+            <span class="model-name">${m.name}</span>
+            <span class="model-dev">${m.developer} · v${m.version}</span>
+            <span class="status-chip s-${String(m.status).toLowerCase()}">${t('status.' + m.status)}</span>
+          </div>
+          <div class="model-meta">
+            <span>${t('label.modes')}: ${(m.modes || []).join(' · ')}</span>
+            <span>${t('label.res')}: ${(m.resolutions || []).join(' · ')}</span>
+            <span>${t('label.duration')}: ${m.duration || '—'}</span>
+            <span>${t('label.license')}: ${m.license || '—'}</span>
+            <span>${t('label.gpu')}: ${m.gpu || '—'}</span>
+            <span>${t('label.verified')}: ${m.lastVerified || t('label.never')}</span>
+            ${blocked}
+          </div>
+          ${note ? `<p class="model-note">${note}</p>` : ''}
+          ${limits ? `<p class="model-note" style="color:var(--muted)">${limits}</p>` : ''}
+          <div class="model-links">
+            ${m.repo ? `<a href="${m.repo}" target="_blank" rel="noopener">repo</a>` : ''}
+            ${m.docs ? `<a href="${m.docs}" target="_blank" rel="noopener">docs</a>` : ''}
+            ${m.api ? `<span class="muted">${m.api}</span>` : ''}
+          </div>
+        </article>`;
+      })
+      .join('');
+  }
+
+  async function renderLibrary() {
+    if (!el.libraryGrid) return;
+    if (state.config && state.config.storage && el.storageNote) {
+      const st = state.config.storage;
+      el.storageNote.textContent =
+        state.lang === 'ar'
+          ? `التخزين الحالي: ${st.driver} — دائم؟ ${st.durable ? 'أيوه' : 'لأ'}. ${st.note}`
+          : `Storage driver: ${st.driver} — durable? ${st.durable ? 'yes' : 'no'}. ${st.note}`;
+    }
+    try {
+      const { items } = await (await fetch('/api/gallery?limit=60')).json();
+      const list = items || [];
+      el.libraryEmpty.hidden = list.length > 0;
+      el.libraryGrid.innerHTML = '';
+      list.forEach((it) => {
+        const tile = document.createElement('div');
+        tile.className = 'tile';
+        const isVideo = it.type === 'video';
+        tile.innerHTML = `
+          <div class="thumb">
+            ${isVideo
+              ? `<video src="${it.url}" ${it.poster ? `poster="${it.poster}"` : ''} muted loop playsinline preload="metadata"></video>`
+              : `<img src="${it.url}" alt="" loading="lazy" />`}
+            <span class="badge">${it.uploaded ? 'upload' : isVideo ? 'video' : 'image'}</span>
+          </div>
+          <div class="tile-body">
+            <p class="tile-title">${escapeHtml(it.prompt || '—')}</p>
+            <div class="tile-meta">
+              <span>${it.width ? `${it.width}×${it.height}` : ''}${it.duration ? ` · ${it.duration}s` : ''}</span>
+              <a class="mini" href="${it.url}?download=1" download title="download">↓</a>
+            </div>
+          </div>`;
+        tile.addEventListener('click', () => openLightbox(it));
+        el.libraryGrid.appendChild(tile);
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function renderSettings() {
+    if (!el.settingsBody || !state.config) return;
+    const cfg = state.config;
+    const st = cfg.storage || {};
+    const rows = [
+      [t('freeMode.label'), cfg.freeMode ? `<span class="ok">${t('yes')}</span>` : `<span class="warn">${t('no')}</span>`],
+      [t('storage.driver'), `${st.driver || '—'} — ${t('storage.durable')}: ${st.durable ? `<span class="ok">${t('yes')}</span>` : `<span class="warn">${t('no')}</span>`}`],
+      [t('storage.planned'), st.planned || '—'],
+      [t('models.count'), String((cfg.registry && cfg.registry.count) || 0)],
+      [t('updated'), (cfg.registry && cfg.registry.updatedAt) || '—'],
+    ];
+    el.settingsBody.innerHTML = rows
+      .map(([k, v]) => `<div class="settings-row"><span class="muted">${k}</span><span>${v}</span></div>`)
+      .join('');
+  }
+
+  if (el.langBtn) {
+    el.langBtn.addEventListener('click', () => {
+      state.lang = state.lang === 'ar' ? 'en' : 'ar';
+      localStorage.setItem('ovs.lang', state.lang);
+      applyLang();
+    });
+  }
+  window.addEventListener('hashchange', route);
 
   boot();
 })();

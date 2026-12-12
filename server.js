@@ -232,7 +232,7 @@ let lastFreeImageAt = 0;
 
 function createJob(fields) {
   const job = Object.assign(
-    { id: uid('job_'), status: 'queued', createdAt: nowIso(), queuePosition: 0, waitUntil: null, note: null },
+    { id: uid('job_'), status: 'queued', state: 'queued', createdAt: nowIso(), queuePosition: 0, waitUntil: null, note: null },
     fields
   );
   jobs.set(job.id, job);
@@ -244,6 +244,7 @@ function publicJob(job) {
   return {
     id: job.id,
     status: job.status,
+    state: job.state || (job.status === 'done' ? 'completed' : job.status === 'error' ? 'failed' : job.status),
     type: job.type,
     kind: job.kind || job.type,
     prompt: job.prompt,
@@ -274,15 +275,18 @@ async function pump() {
   queue.forEach((j, i) => (j.queuePosition = i + 1));
   job.queuePosition = 0;
   job.status = 'running';
+  job.state = 'validating';
   job.startedAt = nowIso();
   try {
     job.result = await runJob(job);
     job.status = 'done';
+    job.state = 'completed';
     job.finishedAt = nowIso();
     addToGallery(job);
     log('done', job.type, job.id, job.result.url);
   } catch (err) {
     job.status = 'error';
+    job.state = 'failed';
     job.finishedAt = nowIso();
     job.error = {
       code: err.code || 'provider_error',
@@ -385,6 +389,7 @@ async function generateStill(job) {
   if (!job.translatedPrompt) {
     job.translatedPrompt = await translatePrompt(job.prompt);
   }
+  job.state = 'processing';
   const prompt = job.translatedPrompt || job.prompt;
   const width = Number(job.width) || aspect.w;
   const height = Number(job.height) || aspect.h;
@@ -474,6 +479,7 @@ async function replicateVideo(job) {
     throw new ProviderError(`Replicate: ${create.status} ${(created && created.detail) || 'خطأ في إنشاء المهمة'}`, 'replicate_error');
   }
   const id = created.id;
+  job.state = 'submitted';
   job.note = 'Replicate بيولّد الفيديو…';
   const deadline = Date.now() + VIDEO_TIMEOUT_MS;
   while (Date.now() < deadline) {
@@ -510,12 +516,14 @@ async function falQueue({ key, model, input, job, label }) {
   }
   const statusUrl = s.status_url || `https://queue.fal.run/${model}/requests/${s.request_id}/status`;
   const responseUrl = s.response_url || `https://queue.fal.run/${model}/requests/${s.request_id}`;
+  job.state = 'submitted';
   job.note = `${name} بيولّد الفيديو…`;
   const deadline = Date.now() + VIDEO_TIMEOUT_MS;
   while (Date.now() < deadline) {
     await sleep(4000);
     const r = await fetch(statusUrl, { headers: { Authorization: `Key ${key}` }, signal: AbortSignal.timeout(30000) });
     const st = await r.json().catch(() => ({}));
+    if (st.status && st.status !== 'COMPLETED') job.state = 'processing';
     if (st.status === 'COMPLETED') {
       const rr = await fetch(responseUrl, { headers: { Authorization: `Key ${key}` }, signal: AbortSignal.timeout(30000) });
       const out = await rr.json().catch(() => ({}));
@@ -613,6 +621,7 @@ async function wavespeedVideo(job, def) {
     const msg = (body && (body.message || (body.data && body.data.error))) || `HTTP ${submit.status}`;
     throw new ProviderError(humanProviderError(msg, def.label), 'wavespeed_error');
   }
+  job.state = 'submitted';
   job.note = `WaveSpeed (${def.label}) بيولّد الفيديو…`;
   const resultUrl = (task.urls && task.urls.get) || `https://api.wavespeed.ai/api/v3/predictions/${task.id}/result`;
   const deadline = Date.now() + VIDEO_TIMEOUT_MS;
@@ -625,6 +634,7 @@ async function wavespeedVideo(job, def) {
     const p = await pr.json().catch(() => ({}));
     const d = (p && p.data) || {};
     if (d.status) lastStatus = d.status;
+    if (d.status && d.status !== 'completed') job.state = 'processing';
     if (d.status === 'completed') {
       const out = Array.isArray(d.outputs) ? d.outputs[0] : d.outputs;
       if (!out) throw new ProviderError(`WaveSpeed (${def.label}) رجّع نتيجة من غير فيديو`, 'wavespeed_empty');
@@ -778,6 +788,7 @@ async function runJob(job) {
     const k = Math.min(2, longEdge / Math.max(srcW, srcH));
     const outW = Math.max(2, Math.round(srcW * k));
     const outH = Math.max(2, Math.round(srcH * k));
+    job.state = 'processing';
     job.note = 'بنعمل الحركة السينمائية…';
     const out = await cinematicMove(still.file, {
       width: outW,
@@ -895,7 +906,15 @@ function safeJoin(base, rel) {
 }
 
 const CONFIG_PUBLIC = () => ({
-  name: 'You Scene',
+  name: 'OpenVideo Studio',
+  freeMode: FREE_MODE,
+  storage: STORAGE,
+  registry: {
+    endpoint: '/api/registry',
+    count: registry.models.length,
+    updatedAt: registry.updatedAt,
+    statuses: registry.statusVocabulary,
+  },
   version: '1.1.0',
   pricing: { endpoint: '/api/pricing', source: 'wavespeed' },
   upload: {
@@ -915,9 +934,17 @@ const CONFIG_PUBLIC = () => ({
     models: VIDEO_MODELS.map((m) => {
       const route = activeRoute(m);
       const keys = modelKeyNames(m);
+      const reg = registryById(m.registryId);
+      const blockedByFreeMode = FREE_MODE && !m.free;
       return {
         id: m.id,
         label: m.label,
+        registryId: m.registryId || null,
+        registryStatus: reg ? reg.status : null,
+        blocked: blockedByFreeMode,
+        blockReason: blockedByFreeMode
+          ? (reg && reg.costNote ? reg.costNote : { ar: 'موديل مدفوع — FREE MODE مقفول عليه', en: 'Paid model, blocked by FREE MODE' })
+          : null,
         free: Boolean(m.free),
         resolutions: m.free ? Object.keys(MOTION_RESOLUTIONS) : m.resolutions || [],
         configured: m.free ? Boolean(ffmpegBin()) : Boolean(route),
@@ -940,12 +967,55 @@ const CONFIG_PUBLIC = () => ({
   aspects: Object.keys(ASPECTS),
 });
 
+// ─────────────────── سجل الموديلات (data، مش كود) ───────────────────
+// FREE_MODE=1 (افتراضي): أي موديل مش مجاني بيتمنع قبل ما يتبعت للمزوّد.
+const FREE_MODE = String(process.env.FREE_MODE || '1') !== '0';
+const REGISTRY_FILE = path.join(DATA_DIR, 'models.json');
+const REGISTRY_OVERRIDE = path.join(DATA_DIR, 'registry-override.json');
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
+
+function loadJson(file, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+function loadRegistry() {
+  const base = loadJson(REGISTRY_FILE, { schema: 1, models: [] });
+  const over = loadJson(REGISTRY_OVERRIDE, { models: {} });
+  const models = (base.models || []).map((m) => Object.assign({}, m, (over.models && over.models[m.id]) || {}));
+  return {
+    schema: base.schema || 1,
+    updatedAt: over.updatedAt || base.updatedAt || null,
+    statusVocabulary: base.statusVocabulary || [],
+    models,
+  };
+}
+
+let registry = loadRegistry();
+function registryById(id) {
+  return registry.models.find((m) => m.id === id) || null;
+}
+
+// ── التخزين: قرص السيرفر دلوقتي (مؤقت على Render المجاني) — R2 لسه محتاج مفاتيح ──
+const STORAGE = {
+  driver: process.env.S3_BUCKET ? 's3' : 'disk',
+  durable: false,
+  note: process.env.S3_BUCKET
+    ? 'S3/R2 متظبط في env بس السواق ده لسه مش متأكد منه (محتاج اختبار حقيقي)'
+    : 'قرص السيرفر المؤقت — بيتفضى مع النوم/إعادة النشر على خطة Render المجانية',
+  planned: 'Cloudflare R2 (free: 10GB storage, 1M Class A + 10M Class B ops/month, no egress fee)',
+};
+
 // ── مزوّدو الفيديو: الحركة المحلية مجانية، والباقي اختياري وبمفتاح ──
 // كل موديل بيتفعّل بس لو مفتاحه موجود (أو FAL_KEY للموديلات المستضافة على fal).
 const VIDEO_MODELS = [
-  { id: 'motion', label: 'حركة سينمائية (مجانية)', host: 'local', free: true },
+  { id: 'motion', label: 'حركة سينمائية (مجانية)', host: 'local', free: true, registryId: 'motion-local' },
   {
     id: 'minimax',
+    registryId: 'minimax-h3',
     label: 'MiniMax H3',
     host: 'fal',
     keyEnv: 'MINIMAX_API_KEY',
@@ -962,6 +1032,7 @@ const VIDEO_MODELS = [
   },
   {
     id: 'kling',
+    registryId: 'kling-4',
     label: 'Kling 4.0',
     host: 'fal',
     keyEnv: 'KLING_API_KEY',
@@ -978,6 +1049,7 @@ const VIDEO_MODELS = [
   },
   {
     id: 'seedance',
+    registryId: 'seedance-2-5',
     label: 'Seedance 2.5',
     host: 'fal',
     keyEnv: 'SEEDANCE_API_KEY',
@@ -994,6 +1066,7 @@ const VIDEO_MODELS = [
   },
   {
     id: 'ltx',
+    registryId: 'ltx-2',
     label: 'LTX 2',
     host: 'fal',
     keyEnv: 'LTX_API_KEY',
@@ -1002,6 +1075,7 @@ const VIDEO_MODELS = [
   },
   {
     id: 'replicate',
+    registryId: 'replicate-generic',
     label: 'Replicate (عام)',
     host: 'replicate',
     keyEnv: 'REPLICATE_API_TOKEN',
@@ -1165,6 +1239,75 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 201, { image: item });
     }
 
+    // ── سجل الموديلات ──
+    if (pathname === '/api/registry' && req.method === 'GET') {
+      const models = registry.models.map((m) => {
+        const def = VIDEO_MODELS.find((v) => v.registryId === m.id);
+        const configured = def ? Boolean(activeRoute(def)) : false;
+        const available = Boolean(m.free) || (configured && !FREE_MODE);
+        return Object.assign({}, m, {
+          wired: Boolean(def),
+          providerConfigured: configured,
+          available,
+          blockedReason: available
+            ? null
+            : m.free
+              ? null
+              : FREE_MODE
+                ? 'FREE MODE'
+                : configured
+                  ? null
+                  : m.requiresKey || 'not configured',
+        });
+      });
+      return sendJson(res, 200, {
+        schema: registry.schema,
+        updatedAt: registry.updatedAt,
+        statusVocabulary: registry.statusVocabulary,
+        freeMode: FREE_MODE,
+        storage: STORAGE,
+        models,
+      });
+    }
+
+    if (pathname === '/api/registry' && req.method === 'POST') {
+      if (!ADMIN_TOKEN) return sendJson(res, 503, { error: 'admin مش متظبط: ضيف ADMIN_TOKEN في env الأول' });
+      if (String(req.headers['x-admin-token'] || '') !== ADMIN_TOKEN) return sendJson(res, 403, { error: 'توكن الإدارة غلط' });
+      const body = await readBody(req, 1024 * 32);
+      const id = String(body.id || '');
+      const patch = body.patch || {};
+      if (!registryById(id)) return sendJson(res, 404, { error: 'موديل مش موجود في السجل' });
+      const allowed = ['status', 'lastVerified', 'limits', 'costNote', 'name', 'resolutions', 'duration'];
+      const clean = {};
+      for (const k of allowed) if (patch[k] !== undefined) clean[k] = patch[k];
+      if (clean.status && registry.statusVocabulary.length && !registry.statusVocabulary.includes(clean.status)) {
+        return sendJson(res, 400, { error: `حالة غير معروفة: ${clean.status}`, allowed: registry.statusVocabulary });
+      }
+      const over = loadJson(REGISTRY_OVERRIDE, { models: {} });
+      over.models = over.models || {};
+      over.models[id] = Object.assign({}, over.models[id] || {}, clean);
+      over.updatedAt = nowIso();
+      fs.writeFileSync(REGISTRY_OVERRIDE, JSON.stringify(over, null, 1));
+      registry = loadRegistry();
+      return sendJson(res, 200, { ok: true, model: registryById(id) });
+    }
+
+    if (pathname.startsWith('/api/jobs/') && req.method === 'DELETE') {
+      const id = pathname.split('/').pop();
+      const job = jobs.get(id);
+      if (!job) return sendJson(res, 404, { error: 'not_found' });
+      if (job.state === 'queued') {
+        const i = queue.indexOf(job);
+        if (i !== -1) queue.splice(i, 1);
+        job.status = 'error';
+        job.state = 'cancelled';
+        job.error = { code: 'cancelled', message: 'المهمة اتلغت قبل ما تبدأ' };
+        job.finishedAt = nowIso();
+        return sendJson(res, 200, { job: publicJob(job) });
+      }
+      return sendJson(res, 409, { error: 'المهمة بدأت خلاص — مش ممكن تتلغي' });
+    }
+
     // أسعار كل جودة من WaveSpeed نفسه — بنسأل على نفس المسار اللي هيتنفّذ
     // (image-to-video لو فيه صورة مرفوعة، وإلا text-to-video) عشان السعر يطابق الفاتورة
     if (pathname === '/api/pricing' && req.method === 'GET') {
@@ -1257,6 +1400,19 @@ const server = http.createServer(async (req, res) => {
       if (!resolution) resolution = type === 'motion' ? MOTION_RESOLUTION_DEFAULT : '';
 
       const seed = Number.isFinite(Number(body.seed)) && Number(body.seed) > 0 ? Math.floor(Number(body.seed)) : null;
+
+      // FREE MODE: ممنوع أي موديل مدفوع يوصل للمزوّد (بيتفحص قبل أي إرسال)
+      if (type === 'video' && modelDef && FREE_MODE && !modelDef.free) {
+        const reg = registryById(modelDef.registryId);
+        const why = reg && reg.costNote ? reg.costNote : { ar: 'موديل مدفوع', en: 'Paid model' };
+        return sendJson(res, 403, {
+          error: `FREE MODE شغّال، فـ${modelDef.label} مش هيتبعت للمزوّد. ${why.ar}`,
+          code: 'free_mode_block',
+          model: modelDef.id,
+          registryStatus: reg ? reg.status : null,
+          hint: 'اقفل FREE MODE (FREE_MODE=0) لو عايز تسمح بالموديلات المدفوعة.',
+        });
+      }
 
       const job = createJob({
         type,
