@@ -127,8 +127,8 @@
     vids.forEach((m) => {
       const o = document.createElement('option');
       o.value = m.id;
+      // بنسيب الخيار قابل للاختيار عشان يبان في القايمة، والتوليد نفسه بيتقفل لو مفيش مفتاح
       o.textContent = `${m.label} · ${m.configured ? 'جاهز' : 'محتاج مفتاح'}`;
-      o.disabled = !m.configured;
       el.videoProvider.appendChild(o);
     });
     const firstReady = vids.find((m) => m.configured);
