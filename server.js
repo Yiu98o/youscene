@@ -60,6 +60,7 @@ const ENV = {
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const OUT_DIR = path.join(ROOT, 'generated');
+const GALLERY_KEY = '_index/gallery.json';
 const DATA_DIR = path.join(ROOT, 'data');
 const GALLERY_FILE = path.join(DATA_DIR, 'gallery.json');
 fs.mkdirSync(OUT_DIR, { recursive: true });
@@ -198,6 +199,11 @@ function saveGallery() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     fs.writeFile(GALLERY_FILE, JSON.stringify(gallery.slice(0, 200), null, 2), () => {});
+    // فهرس المعرض على التخزين الدائم كمان، عشان الفيديوهات تفضل ظاهرة بعد إعادة التشغيل
+    if (storage.state.durable) {
+      const payload = Buffer.from(JSON.stringify(gallery.slice(0, 200), null, 2));
+      storage.put(GALLERY_KEY, payload, 'application/json').catch((err) => log('gallery index upload failed', err.message));
+    }
   }, 150);
 }
 
@@ -1525,12 +1531,33 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+async function restoreGalleryIndex() {
+  if (!storage.state.durable) return;
+  try {
+    const signed = await storage.signedUrl(GALLERY_KEY, 600);
+    if (!signed) return;
+    const res = await fetch(signed);
+    if (!res.ok) return;
+    const remote = await res.json();
+    if (!Array.isArray(remote) || !remote.length) return;
+    const seen = new Set(gallery.map((g) => g.id));
+    const merged = gallery.concat(remote.filter((g) => g && g.id && !seen.has(g.id)));
+    merged.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    gallery = merged.slice(0, 200);
+    fs.writeFileSync(GALLERY_FILE, JSON.stringify(gallery, null, 2));
+    log('gallery index restored from durable storage:', gallery.length, 'items');
+  } catch (err) {
+    log('gallery restore failed', err.message);
+  }
+}
+
 server.listen(PORT, HOST, () => {
   log(`You Scene → http://localhost:${PORT}`);
   log(`images: pollinations (free, no key)${ENV.pollinationsToken ? ' [token]' : ` · ${Math.round(FREE_IMAGE_INTERVAL_MS / 1000)}s between images`}`);
   log(`video providers: replicate=${Boolean(ENV.replicateToken)} fal=${Boolean(ENV.falKey)} local-ffmpeg=${Boolean(ffmpegBin())}`);
   log(`storage: driver=${storage.state.driver} bucket=${storage.state.bucket || '-'}`);
-  if (storage.state.driver === 's3') {
+  if (storage.state.durable) {
+    restoreGalleryIndex();
     storage.check().then((st) => {
       if (st.healthy) log('storage: دائم وشغّال ✓');
       else log('storage: مش متاح ✗', st.error || '');
