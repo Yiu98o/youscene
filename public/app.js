@@ -77,9 +77,13 @@
     return (sel && sel.resolutions) || [];
   }
 
+  function priceKey(modelId) {
+    return `${modelId}|${state.upload ? 'img' : 'txt'}`;
+  }
+
   function currentPrices() {
     if (state.mode !== 'video') return null;
-    return state.prices[el.videoProvider.value] || null;
+    return state.prices[priceKey(el.videoProvider.value)] || null;
   }
 
   function renderResolutions() {
@@ -110,7 +114,7 @@
       } else if (prices && prices.options && prices.options.some((o) => o.price != null)) {
         const cur = (prices.options.find((o) => o.currency) || {}).currency || 'USD';
         el.resNote.hidden = false;
-        el.resNote.textContent = `الأسعار من WaveSpeed لنفس المدة (${prices.duration}ث) بالـ${cur} — السعر النهائي بيتحدد وقت التوليد.`;
+        el.resNote.textContent = `الأسعار من WaveSpeed لنفس المدة (${prices.duration}ث)${prices.withImage ? ' لمسار image-to-video' : ''} بالـ${cur} — السعر النهائي بيتحدد وقت التوليد.`;
       } else {
         el.resNote.hidden = true;
         el.resNote.textContent = '';
@@ -125,15 +129,18 @@
       renderResolutions();
       return;
     }
-    if (state.prices[sel.id]) {
+    const key = priceKey(sel.id);
+    if (state.prices[key]) {
       renderResolutions();
       return;
     }
     try {
-      const r = await fetch(`/api/pricing?model=${encodeURIComponent(sel.id)}&duration=5`);
+      const qs = new URLSearchParams({ model: sel.id, duration: '5' });
+      if (state.upload) qs.set('image', new URL(state.upload.url, location.origin).href);
+      const r = await fetch(`/api/pricing?${qs.toString()}`);
       const d = await r.json();
       if (d && d.options) {
-        state.prices[sel.id] = d;
+        state.prices[key] = d;
         renderResolutions();
       }
     } catch {
@@ -646,6 +653,7 @@
     el.dzPreview.hidden = false;
     el.dropzone.classList.add('has-image');
     renderMode();
+    loadPrices();
   }
 
   function clearUpload() {
@@ -656,6 +664,7 @@
     el.dzEmpty.hidden = false;
     el.dropzone.classList.remove('has-image');
     renderMode();
+    loadPrices();
   }
 
   /* ─────────── utils ─────────── */

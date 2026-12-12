@@ -1153,22 +1153,35 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 201, { image: item });
     }
 
-    // أسعار كل جودة من WaveSpeed نفسه (تقدير للمدة الحالية)
+    // أسعار كل جودة من WaveSpeed نفسه — بنسأل على نفس المسار اللي هيتنفّذ
+    // (image-to-video لو فيه صورة مرفوعة، وإلا text-to-video) عشان السعر يطابق الفاتورة
     if (pathname === '/api/pricing' && req.method === 'GET') {
       const id = String(url.searchParams.get('model') || '');
       const def = modelById(id);
       if (!def || !def.wavespeed) return sendJson(res, 400, { error: 'الموديل ده مش على WaveSpeed' });
       const duration = Math.max(1, Math.min(30, Number(url.searchParams.get('duration') || 5)));
+      const imageUrl = String(url.searchParams.get('image') || '').trim();
+      const withImage = Boolean(imageUrl);
+      const modelId = (withImage ? def.wavespeed.i2v : def.wavespeed.t2v) || def.wavespeed.t2v;
       const resolutions = def.resolutions || [];
       if (!wavespeedKey()) {
-        return sendJson(res, 200, { model: id, configured: false, duration, options: resolutions.map((r) => ({ resolution: r })) });
+        return sendJson(res, 200, {
+          model: id,
+          modelId,
+          configured: false,
+          withImage,
+          duration,
+          options: resolutions.map((r) => ({ resolution: r })),
+        });
       }
-      const cacheKey = `${id}|${duration}`;
+      const cacheKey = `${modelId}|${duration}|${withImage ? imageUrl : ''}`;
       const hit = priceCache.get(cacheKey);
       if (hit && Date.now() - hit.at < 10 * 60 * 1000) return sendJson(res, 200, hit.data);
       const options = [];
       for (const resolution of resolutions) {
-        const q = await wavespeedQuote(def.wavespeed.t2v, { resolution, duration, prompt: 'a scene' });
+        const input = { resolution, duration, prompt: 'a scene' };
+        if (withImage) input.image = imageUrl;
+        const q = await wavespeedQuote(modelId, input);
         options.push({
           resolution,
           price: q ? q.price : null,
@@ -1177,7 +1190,16 @@ const server = http.createServer(async (req, res) => {
           currency: q ? q.currency : null,
         });
       }
-      const payload = { model: id, configured: true, duration, options, fetchedAt: nowIso(), source: 'wavespeed-pricing-api' };
+      const payload = {
+        model: id,
+        modelId,
+        configured: true,
+        withImage,
+        duration,
+        options,
+        fetchedAt: nowIso(),
+        source: 'wavespeed-pricing-api',
+      };
       priceCache.set(cacheKey, { at: Date.now(), data: payload });
       return sendJson(res, 200, payload);
     }

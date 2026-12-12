@@ -91,7 +91,7 @@ cp .env.example .env
 | Replicate (عام) | `REPLICATE_API_TOKEN` | `REPLICATE_VIDEO_MODEL` (افتراضي `minimax/video-01`) |
 | fal.ai (عام) | `FAL_KEY` | `FAL_VIDEO_MODEL` |
 
-**الجودة (resolution):** الحركة المحلية بتدعم `480p` / `720p` / `1080p` (الضلع الأطول، ونسبة الصورة الأصلية بتتحفظ) — كلها مجانية، و1080p أبطأ على CPU مشترك. موديلات WaveSpeed بتعرض اللي كل موديل بيدعمه فعلًا (مثال: MiniMax H3: 480p/540p/768p/1080p · Kling 4.0: 720p/1080p/4k · Seedance 2.5: 480p/720p/1080p/4k)، والأسعار جنب كل خيار **من Pricing API بتاع WaveSpeed نفسه** (`POST /api/v3/model/price`، كاش 10 دقايق) مش تخمين.
+**الجودة (resolution):** الحركة المحلية بتدعم `480p` / `720p` / `1080p` (الضلع الأطول، ونسبة الصورة الأصلية بتتحفظ) — كلها مجانية، و1080p أبطأ على CPU مشترك. موديلات WaveSpeed بتعرض اللي كل موديل بيدعمه فعلًا (مثال: MiniMax H3: 480p/540p/768p/1080p · Kling 4.0: 720p/1080p/4k · Seedance 2.5: 480p/720p/1080p/4k)، والأسعار جنب كل خيار **من Pricing API بتاع WaveSpeed نفسه** (`POST /api/v3/model/price`، كاش 10 دقايق) مش تخمين — وبتتسأل على نفس المسار اللي هيتنفّذ: `image-to-video` لما يكون فيه صورة مرفوعة، و`text-to-video` من غيرها.
 
 **WaveSpeed** هو المزوّد الأساسي للموديلات التلاتة الأولى: مفتاح واحد (`WAVESPEED_API_KEY`) بيربطهم كلهم على `https://api.wavespeed.ai/api/v3/...`، ولو موجود بياخد الأولوية قبل مفاتيح المزوّدين التانيين. درجة الدقة الافتراضية `480p` (أرخص) وتتغيّر بـ`WAVESPEED_RESOLUTION`.
 
