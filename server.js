@@ -1066,7 +1066,7 @@ const CONFIG_PUBLIC = () => ({
     updatedAt: registry.updatedAt,
     statuses: registry.statusVocabulary,
   },
-  version: '1.2.0',
+  version: '1.3.0',
   studio: {
     modelsEndpoint: '/api/models',
     presetsEndpoint: '/api/presets',

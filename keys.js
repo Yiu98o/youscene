@@ -137,18 +137,23 @@ async function test(id) {
   if (!key && id !== 'pollinations') return out(false, 'مفيش مفتاح متظبط للمزوّد ده', { code: 'no_key' });
   try {
     if (id === 'wavespeed') {
-      const r = await fetch('https://api.wavespeed.ai/api/v3/pricing', {
+      const r = await fetch('https://api.wavespeed.ai/api/v3/model/price', {
         method: 'POST',
-        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ model_id: 'wavespeed-ai/minimax-h3/text-to-video', inputs: { prompt: 'a scene', resolution: '480p', duration: 5 } }),
+        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model_id: 'wavespeed-ai/minimax-h3/text-to-video', input: { prompt: 'a scene', resolution: '480p', duration: 5 } }),
         signal: AbortSignal.timeout(20000),
       });
       const text = await r.text();
       if (r.status === 401 || r.status === 403) return out(false, `المفتاح مرفوض (${r.status})`, { status: r.status });
       if (!r.ok) return out(false, `المزوّد رجّع ${r.status}: ${text.slice(0, 120)}`, { status: r.status });
       let price = null;
-      try { const j = JSON.parse(text); const d = j.data || j; price = d.discounted_price != null ? d.discounted_price : d.price != null ? d.price : null; } catch { /* مش JSON */ }
-      return out(true, price != null ? `المفتاح شغّال — سعر 480p لـ5 ثواني: $${price}` : 'المفتاح شغّال (واجهة الأسعار ردّت)', { status: r.status, price });
+      try {
+        const j = JSON.parse(text);
+        const d = (j && j.data) || j || {};
+        price = d.discounted_price != null ? d.discounted_price : d.price != null ? d.price : null;
+      } catch { /* مش JSON */ }
+      if (price == null) return out(false, 'المفتاح اتقبل بس واجهة الأسعار مردّتش سعر — راجع الرصيد', { status: r.status });
+      return out(true, `المفتاح شغّال — سعر 480p لـ5 ثواني: $${price}`, { status: r.status, price });
     }
     if (id === 'replicate') {
       const r = await fetch('https://api.replicate.com/v1/account', { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(20000) });
