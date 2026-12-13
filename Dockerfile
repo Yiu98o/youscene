@@ -5,6 +5,7 @@ WORKDIR /app
 COPY package.json ./
 COPY server.js ./
 COPY storage.js ./
+COPY enhance.js ./
 COPY public ./public
 COPY data ./data
 RUN mkdir -p generated data
