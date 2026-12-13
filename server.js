@@ -353,11 +353,16 @@ async function pump() {
   job.startedAt = nowIso();
   try {
     job.result = await runJob(job);
+    // الترتيب مهم: الرفع على التخزين الدائم جزء من المهمة، وحالته لازم تبان قبل «جاهز»
+    try {
+      await addToGallery(job);
+    } catch (err) {
+      log('gallery error', job.id, err.message);
+    }
     job.status = 'done';
     job.state = 'completed';
     job.note = null;
     job.finishedAt = nowIso();
-    await addToGallery(job);
     log('done', job.type, job.id, job.result.url);
   } catch (err) {
     job.status = 'error';
