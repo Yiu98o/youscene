@@ -1576,7 +1576,9 @@ const server = http.createServer(async (req, res) => {
     // ---- رفع صورة مرجعية (binary body، من غير مكتبات) ----
     if (pathname === '/api/upload' && req.method === 'POST') {
       if (!rateLimit('upload', req, res)) return;
-      const uploadOwner = ownerOf(req, res);
+      // رفع المشرف = مرجع مشترك: العنصر بيتخزن من غير مالك عشان يفضل مقروء لأي حد
+      const adminUpload = isAdmin(req);
+      const uploadOwner = adminUpload ? null : ownerOf(req, res);
       let buf;
       try {
         buf = await readBinary(req, MAX_UPLOAD_BYTES);
@@ -1627,6 +1629,7 @@ const server = http.createServer(async (req, res) => {
         createdAt: nowIso(),
         uploaded: true,
         owner: uploadOwner,
+        reference: adminUpload,
       };
       if (storage.state.durable) {
         const stored = await persistLocalFile(name, kind.mime);
