@@ -241,8 +241,25 @@
       o.textContent = `${p.icon || ''} ${pick(p.label)}`;
       el.presetSelect.appendChild(o);
     });
-    if (state.presets.find((p) => p.id === 'cinematic')) el.presetSelect.value = 'cinematic';
+    // نفس قايمة البريستات في مكانين: أدوات البرومبت وفي الباراميترات — بنسيبهم متزامنين
+    el.styleSelect.innerHTML = '';
+    state.presets.forEach((p) => {
+      const o = document.createElement('option');
+      o.value = p.id;
+      o.textContent = `${p.icon || ''} ${pick(p.label)}`;
+      el.styleSelect.appendChild(o);
+    });
+    if (state.presets.find((p) => p.id === 'cinematic')) {
+      el.presetSelect.value = 'cinematic';
+      el.styleSelect.value = 'cinematic';
+    }
     state.params.style = el.presetSelect.value;
+  }
+
+  function setStyle(id) {
+    state.params.style = id;
+    el.presetSelect.value = id;
+    el.styleSelect.value = id;
   }
 
   /** لما الموديل يتغيّر: نقرّب كل باراميتر لقيمة مدعومة فعلًا */
@@ -363,6 +380,11 @@
     }
     // البريست
     el.fStyle.hidden = !(isVideo && p.stylePresets.length);
+    if (p.stylePresets.length) {
+      if (p.stylePresets.indexOf(state.params.style) === -1) state.params.style = p.stylePresets[0];
+      el.styleSelect.value = state.params.style;
+      el.presetSelect.value = state.params.style;
+    }
     // الصوت
     el.fAudio.hidden = !(isVideo && p.audio);
     el.audioToggle.classList.toggle('on', Boolean(state.params.audio));
@@ -470,8 +492,8 @@
       el.durationOut.textContent = `${state.params.duration}s`;
     });
     el.cameraSelect.addEventListener('change', () => (state.params.camera = el.cameraSelect.value));
-    el.styleSelect.addEventListener('change', () => (state.params.style = el.styleSelect.value));
-    el.presetSelect.addEventListener('change', () => (state.params.style = el.presetSelect.value));
+    el.styleSelect.addEventListener('change', () => setStyle(el.styleSelect.value));
+    el.presetSelect.addEventListener('change', () => setStyle(el.presetSelect.value));
     el.audioToggle.addEventListener('click', () => {
       state.params.audio = !state.params.audio;
       renderControls();
