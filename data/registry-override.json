@@ -1,0 +1,11 @@
+{
+ "models": {
+  "motion-local": {
+   "enabled": true
+  },
+  "kling-4": {
+   "lastVerified": "2026-12-13"
+  }
+ },
+ "updatedAt": "2026-12-13T13:39:43.244Z"
+}

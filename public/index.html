@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@300;400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="/styles.css?v=1.3.1" />
+<link rel="stylesheet" href="/styles.css?v=1.4.0" />
 </head>
 <body>
 <div class="shell">
@@ -19,6 +19,9 @@
       <a href="#studio" class="nav-link active" data-page="studio" data-i18n="nav.studio">الاستوديو</a>
       <a href="#library" class="nav-link" data-page="library" data-i18n="nav.library">المكتبة</a>
       <a href="#models" class="nav-link" data-page="models" data-i18n="nav.models">موديلات الفيديو</a>
+      <a href="#usage" class="nav-link" data-page="usage">الاستخدام</a>
+      <a href="#connections" class="nav-link" data-page="connections">الاتصالات</a>
+      <a href="#help" class="nav-link" data-page="help">مساعدة</a>
       <a href="#settings" class="nav-link" data-page="settings" data-i18n="nav.settings">الإعدادات</a>
     </nav>
     <div class="nav-right">
@@ -201,12 +204,46 @@
     </section>
 
     <!-- ══════════════ الإعدادات ══════════════ -->
+
+    <section id="page-usage" class="page" hidden>
+      <header class="page-head">
+        <h2>الاستخدام والحصص</h2>
+        <p class="sub">عدد التوليد لكل موديل، حالة الحصة المجانية، تكلفة التشغيل المدفوع، والمساحة المستخدمة من التخزين.</p>
+      </header>
+      <div id="usageBody"></div>
+    </section>
+
+    <section id="page-connections" class="page" hidden>
+      <header class="page-head">
+        <h2>الاتصالات</h2>
+        <p class="sub">مفاتيح المزوّدين بتتحفظ على السيرفر بس. الاختبار بيكلم المزوّد فعلًا وبيقول النتيجة الحقيقية.</p>
+      </header>
+      <div id="connectionsBody"></div>
+    </section>
+
+    <section id="page-admin" class="page" hidden>
+      <header class="page-head">
+        <h2>لوحة المشرف</h2>
+        <p class="sub">تشغيل/إيقاف الموديلات، حالة المزوّدين، المهام والفشل، وتاريخ آخر تحقق لكل موديل.</p>
+      </header>
+      <div id="adminBody"></div>
+    </section>
+
+    <section id="page-help" class="page" hidden>
+      <header class="page-head">
+        <h2>مساعدة قصيرة</h2>
+        <p class="sub">FREE MODE معناها إيه بالظبط، والمتغيرات اللي كل مزوّد محتاجها.</p>
+      </header>
+      <div id="helpBody"></div>
+    </section>
+
     <section id="page-settings" class="page" hidden>
       <header class="page-head">
         <h2 data-i18n="settings.title">الإعدادات</h2>
         <p class="sub" data-i18n="settings.sub">حالة النظام: FREE MODE، التخزين، والسجل.</p>
       </header>
       <div class="card pad" id="settingsBody"></div>
+      <p class="muted" style="margin-top:12px"><a href="#admin">لوحة المشرف</a> — مقفولة بكلمة مرور المشرف.</p>
     </section>
 
     <footer class="foot">
@@ -233,6 +270,7 @@
 
 <div class="toast" id="toast" hidden></div>
 
-<script src="/app.js?v=1.3.1"></script>
+<script src="/app.js?v=1.4.0"></script>
+<script src="/stage3.js?v=1.4.0"></script>
 </body>
 </html>

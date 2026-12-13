@@ -15,6 +15,8 @@ const crypto = require('crypto');
 const { execFile } = require('child_process');
 const storage = require('./storage');
 const enhanceLib = require('./enhance');
+const keys = require('./keys');
+const usage = require('./usage');
 
 // ─────────────────────────── env ───────────────────────────
 function loadEnv() {
@@ -246,6 +248,7 @@ async function addToGallery(job) {
     seed: job.seed || null,
     bytes: r.bytes || null,
     createdAt: nowIso(),
+    owner: job.owner || null,
     status: 'ready',
     settings: {
       mode: job.mode || job.type,
@@ -363,6 +366,7 @@ async function pump() {
     job.state = 'completed';
     job.note = null;
     job.finishedAt = nowIso();
+    usage.bump(job.provider || job.type, true);
     log('done', job.type, job.id, job.result.url);
   } catch (err) {
     job.status = 'error';
@@ -374,6 +378,7 @@ async function pump() {
       message: err.publicMessage || err.message || 'حصل خطأ غير متوقع',
       retryAfter: err.retryAfter || 0,
     };
+    usage.bump(job.provider || job.type, false);
     log('error', job.type, job.id, err.code || '', err.message);
   } finally {
     running = false;
@@ -1124,6 +1129,7 @@ const CONFIG_PUBLIC = () => ({
 const FREE_MODE = String(process.env.FREE_MODE || '1') !== '0';
 const REGISTRY_FILE = path.join(DATA_DIR, 'models.json');
 const REGISTRY_OVERRIDE = path.join(DATA_DIR, 'registry-override.json');
+const REGISTRY_OVERRIDE_KEY = '_index/registry-override.json';
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
 
 function loadJson(file, fallback) {
@@ -1134,9 +1140,34 @@ function loadJson(file, fallback) {
   }
 }
 
+let durableOverride = { models: {} };
+
+async function loadDurableOverride() {
+  if (!storage.state.durable) return;
+  try {
+    const signed = await storage.signedUrl(REGISTRY_OVERRIDE_KEY, 60);
+    if (!signed) return;
+    const r = await fetch(signed);
+    if (!r.ok) return;
+    const j = await r.json();
+    if (j && j.models) durableOverride = j;
+  } catch { /* نكمل بالنسخة المحلية */ }
+}
+
+async function saveOverride(over) {
+  durableOverride = over;
+  // متزامن عشان أي قراءة بعد الحفظ تشوف القيمة الجديدة فورًا
+  try { fs.writeFileSync(REGISTRY_OVERRIDE, JSON.stringify(over, null, 1)); } catch (err) { log('override write failed', err.message); }
+  if (storage.state.durable) {
+    await storage.put(REGISTRY_OVERRIDE_KEY, Buffer.from(JSON.stringify(over)), 'application/json').catch((err) => log('override save failed', err.message));
+  }
+}
+
 function loadRegistry() {
   const base = loadJson(REGISTRY_FILE, { schema: 1, models: [] });
-  const over = loadJson(REGISTRY_OVERRIDE, { models: {} });
+  const local = loadJson(REGISTRY_OVERRIDE, { models: {} });
+  // النسخة الدائمة هي المصدر: بتتغلب على أي ملف محلي قديم
+  const over = { models: Object.assign({}, local.models || {}, durableOverride.models || {}), updatedAt: durableOverride.updatedAt || local.updatedAt || null };
   const models = (base.models || []).map((m) => Object.assign({}, m, (over.models && over.models[m.id]) || {}));
   return {
     schema: base.schema || 1,
@@ -1287,6 +1318,86 @@ function modelEndpoint(def, withImage) {
   return def.t2v || '';
 }
 
+// ─────────────── هوية الزائر + المشرف + حدود الاستخدام ───────────────
+const OWNER_COOKIE = 'ovs_owner';
+const ADMIN_COOKIE = 'ovs_admin';
+
+function parseCookies(req) {
+  const out = {};
+  const raw = req.headers.cookie || '';
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i === -1) continue;
+    out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+/** معرّف مالك مجهول وثابت للمتصفح ده — بيحدد مين يشوف أي ميديا */
+function ownerOf(req, res) {
+  const c = parseCookies(req)[OWNER_COOKIE];
+  if (c && /^[a-f0-9]{32}$/.test(c)) return c;
+  const id = crypto.randomBytes(16).toString('hex');
+  const prev = res.getHeader('Set-Cookie');
+  const cookie = `${OWNER_COOKIE}=${id}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax`;
+  res.setHeader('Set-Cookie', prev ? [].concat(prev, cookie) : cookie);
+  return id;
+}
+
+function adminCookieValue() {
+  return crypto.createHmac('sha256', ADMIN_TOKEN).update('ovs-admin-v1').digest('hex');
+}
+function isAdmin(req) {
+  if (!ADMIN_TOKEN) return false;
+  const c = parseCookies(req)[ADMIN_COOKIE];
+  if (!c) return false;
+  const want = adminCookieValue();
+  if (c.length !== want.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(c), Buffer.from(want));
+}
+function requireAdmin(req, res) {
+  if (!ADMIN_TOKEN) {
+    sendJson(res, 503, { error: 'لوحة المشرف مش متظبطة: ضيف ADMIN_TOKEN في متغيرات البيئة الأول', code: 'admin_not_configured' });
+    return false;
+  }
+  if (!isAdmin(req)) {
+    sendJson(res, 403, { error: 'محتاج تسجيل دخول المشرف', code: 'admin_auth' });
+    return false;
+  }
+  return true;
+}
+
+// حدود حقيقية لكل IP — بتتحسب في الذاكرة وبترجع 429 مع Retry-After
+const RATE_LIMITS = {
+  generate: { max: 12, windowMs: 3600e3 },
+  upload: { max: 20, windowMs: 3600e3 },
+  enhance: { max: 60, windowMs: 3600e3 },
+};
+const rateBuckets = new Map();
+function rateLimit(kind, req, res) {
+  const cfg = RATE_LIMITS[kind];
+  if (!cfg) return true;
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+  const key = `${kind}|${ip}`;
+  const now = Date.now();
+  const hits = (rateBuckets.get(key) || []).filter((t) => now - t < cfg.windowMs);
+  if (hits.length >= cfg.max) {
+    const retry = Math.max(1, Math.ceil((cfg.windowMs - (now - hits[0])) / 1000));
+    res.setHeader('Retry-After', String(retry));
+    sendJson(res, 429, {
+      error: `وصلت لحد ${cfg.max} طلب ${kind === 'generate' ? 'توليد' : kind === 'upload' ? 'رفع' : 'تحسين'} في الساعة. جرّب بعد ${retry} ثانية.`,
+      code: 'rate_limited',
+      retryAfter: retry,
+    });
+    return false;
+  }
+  hits.push(now);
+  rateBuckets.set(key, hits);
+  return true;
+}
+
+const SUPABASE_FREE_BYTES = 1024 * 1024 * 1024; // 1 GB — من صفحة أسعار Supabase نفسها
+
 // ─────────────── قدرات الموديلات: اللي الواجهة بتعرضه واللي السيرفر بيقبله ───────────────
 const DEFAULT_PARAMS = {
   modes: [],
@@ -1312,6 +1423,7 @@ const AVAILABILITY = {
   no_gpu: { ar: 'محتاج GPU', en: 'Needs a GPU' },
   needs_verification: { ar: 'محتاج تحقق', en: 'Needs verification' },
   not_installable: { ar: 'مش قابل للتشغيل هنا', en: 'Not installable here' },
+  disabled_by_admin: { ar: 'مقفول من المشرف', en: 'Turned off by admin' },
 };
 
 function studioParams(reg) {
@@ -1323,6 +1435,7 @@ function studioParams(reg) {
 
 /** ليه الموديل متاح أو مش متاح — من بيانات السجل + حالة التشغيل الفعلية */
 function availabilityOf(def, reg, params) {
+  if (reg && reg.enabled === false) return 'disabled_by_admin';
   if (reg && reg.status === 'UNAVAILABLE') return 'no_gpu';
   if (reg && reg.status === 'NEEDS_VERIFICATION') return 'needs_verification';
   if (!params.modes || !params.modes.length) return 'not_installable';
@@ -1374,6 +1487,22 @@ function studioModelList() {
   });
 }
 
+/** ملف ميديا يتقرا بس لصاحبه أو للمشرف */
+function canReadMedia(req, name) {
+  if (isAdmin(req)) return true;
+  const owner = parseCookies(req)[OWNER_COOKIE] || '';
+  const item = gallery.find((g) => g && (
+    path.basename(g.url || '') === name ||
+    (g.storageKey && g.storageKey === name) ||
+    (g.thumbKey && g.thumbKey === name) ||
+    path.basename(g.poster || '') === name ||
+    path.basename(g.thumb || '') === name
+  ));
+  if (!item) return true;
+  if (!item.owner) return true;
+  return item.owner === owner;
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = decodeURIComponent(url.pathname);
@@ -1390,8 +1519,10 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/gallery' && req.method === 'GET') {
       const limit = Math.min(60, Number(url.searchParams.get('limit') || 30));
+      const owner = ownerOf(req, res);
       // على الاستضافة المجانية القرص مؤقت: بنستبعد أي عنصر ملفّه اتمسح
       const alive = gallery.filter((g) => {
+        if (g.owner && g.owner !== owner && !isAdmin(req)) return false;
         // العناصر المرفوعة على التخزين الدائم بتفضل "حيّة" حتى لو القرص المؤقت اتمسح
         if (g.storageKey && storage.state.durable) return true;
         try { return fs.existsSync(path.join(OUT_DIR, path.basename(g.url))); } catch { return false; }
@@ -1403,7 +1534,12 @@ const server = http.createServer(async (req, res) => {
       const id = pathname.split('/').pop();
       const idx = gallery.findIndex((g) => g.id === id);
       if (idx === -1) return sendJson(res, 404, { error: 'not_found' });
-      const [item] = gallery.splice(idx, 1);
+      const owner = parseCookies(req)[OWNER_COOKIE] || '';
+      const item = gallery[idx];
+      if (item.owner && item.owner !== owner && !isAdmin(req)) {
+        return sendJson(res, 403, { error: 'الميديا دي مش بتاعتك', code: 'not_owner' });
+      }
+      gallery.splice(idx, 1);
       saveGallery();
       // الملفات: النسخة المحلية والنسخة الدائمة
       for (const f of [item.url, item.poster, item.thumb]) {
@@ -1439,6 +1575,8 @@ const server = http.createServer(async (req, res) => {
 
     // ---- رفع صورة مرجعية (binary body، من غير مكتبات) ----
     if (pathname === '/api/upload' && req.method === 'POST') {
+      if (!rateLimit('upload', req, res)) return;
+      const uploadOwner = ownerOf(req, res);
       let buf;
       try {
         buf = await readBinary(req, MAX_UPLOAD_BYTES);
@@ -1460,6 +1598,15 @@ const server = http.createServer(async (req, res) => {
       if (!size || !size.width || !size.height) {
         return sendJson(res, 400, { error: 'الملف مش صورة سليمة — جرّب صورة تانية' });
       }
+      if (size.width < 64 || size.height < 64) {
+        return sendJson(res, 400, { error: `الصورة صغيرة أوي (${size.width}×${size.height}) — الحد الأدنى 64×64`, code: 'too_small' });
+      }
+      if (size.width > 8192 || size.height > 8192) {
+        return sendJson(res, 400, { error: `أقصى ضلع مسموح 8192 بكسل (صورتك ${size.width}×${size.height})`, code: 'too_large_dims' });
+      }
+      if (size.width * size.height > 40000000) {
+        return sendJson(res, 400, { error: 'عدد بكسل الصورة أكبر من الحد المسموح (40 ميجابكسل)', code: 'too_many_pixels' });
+      }
 
       const name = `upl_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}.${kind.ext}`;
       await fs.promises.writeFile(path.join(OUT_DIR, name), buf);
@@ -1479,6 +1626,7 @@ const server = http.createServer(async (req, res) => {
         bytes: buf.length,
         createdAt: nowIso(),
         uploaded: true,
+        owner: uploadOwner,
       };
       if (storage.state.durable) {
         const stored = await persistLocalFile(name, kind.mime);
@@ -1511,6 +1659,7 @@ const server = http.createServer(async (req, res) => {
 
     // تحسين البرومبت — قواعد محلية، بدون أي API خارجي
     if (pathname === '/api/enhance' && req.method === 'POST') {
+      if (!rateLimit('enhance', req, res)) return;
       const body = await readBody(req);
       const out = enhanceLib.enhance(String(body.prompt || ''), String(body.preset || ''), {
         video: body.mode !== 'image',
@@ -1568,9 +1717,189 @@ const server = http.createServer(async (req, res) => {
       over.models = over.models || {};
       over.models[id] = Object.assign({}, over.models[id] || {}, clean);
       over.updatedAt = nowIso();
-      fs.writeFileSync(REGISTRY_OVERRIDE, JSON.stringify(over, null, 1));
+      await saveOverride(over);
       registry = loadRegistry();
       return sendJson(res, 200, { ok: true, model: registryById(id) });
+    }
+
+    // ── الاتصالات: مفاتيح المزوّدين (سيرفر فقط، مشرف فقط) ──
+    if (pathname === '/api/connections' && req.method === 'GET') {
+      if (!requireAdmin(req, res)) return;
+      return sendJson(res, 200, { adminConfigured: Boolean(ADMIN_TOKEN), providers: keys.status() });
+    }
+
+    if (pathname === '/api/connections/test' && req.method === 'POST') {
+      if (!requireAdmin(req, res)) return;
+      const body = await readBody(req);
+      const result = await keys.test(String(body.provider || ''));
+      log('connection test', result.provider, result.ok ? 'ok' : 'failed');
+      return sendJson(res, 200, result);
+    }
+
+    if (pathname === '/api/connections' && req.method === 'POST') {
+      if (!requireAdmin(req, res)) return;
+      const body = await readBody(req);
+      try {
+        const p = await keys.setKey(String(body.provider || ''), body.key);
+        log('key stored', p.id, p.fingerprint);
+        return sendJson(res, 200, { ok: true, provider: p });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message, code: err.code || 'error' });
+      }
+    }
+
+    if (pathname.startsWith('/api/connections/') && req.method === 'DELETE') {
+      if (!requireAdmin(req, res)) return;
+      const id = pathname.split('/').pop();
+      try {
+        await keys.removeKey(id);
+        log('key removed', id);
+        return sendJson(res, 200, { ok: true, removed: id });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message, code: err.code || 'error' });
+      }
+    }
+
+    // ── الاستخدام والحصص ──
+    if (pathname === '/api/usage' && req.method === 'GET') {
+      const snap = usage.snapshot();
+      const bytes = gallery.reduce((sum, g) => sum + (Number(g.bytes) || 0), 0);
+      const prices = {};
+      for (const def of VIDEO_MODELS) {
+        const reg = registryById(def.registryId);
+        if (!reg || def.free) continue;
+        prices[def.id] = {
+          note: reg.costNote || null,
+          lastVerified: reg.lastVerified || null,
+          resolutions: (reg.params && reg.params.resolutions) || reg.resolutions || [],
+        };
+      }
+      return sendJson(res, 200, {
+        freeMode: FREE_MODE,
+        usage: snap,
+        queue: { waiting: queue.length, running },
+        limits: {
+          generatePerHour: RATE_LIMITS.generate.max,
+          uploadPerHour: RATE_LIMITS.upload.max,
+          enhancePerHour: RATE_LIMITS.enhance.max,
+          imageIntervalSeconds: ENV.pollinationsToken ? 0 : Math.round(FREE_IMAGE_INTERVAL_MS / 1000),
+        },
+        storage: {
+          driver: storage.state.driver,
+          durable: storage.state.durable,
+          healthy: storage.state.healthy,
+          bucket: storage.state.bucket,
+          bytes,
+          items: gallery.length,
+          quotaBytes: SUPABASE_FREE_BYTES,
+          quotaSource: 'https://supabase.com/pricing',
+        },
+        prices,
+      });
+    }
+
+    // ── المشرف ──
+    if (pathname === '/api/admin/login' && req.method === 'POST') {
+      if (!ADMIN_TOKEN) return sendJson(res, 503, { error: 'لوحة المشرف مش متظبطة: ضيف ADMIN_TOKEN في متغيرات البيئة', code: 'admin_not_configured' });
+      const body = await readBody(req);
+      const given = String(body.token || '');
+      const ok = given.length === ADMIN_TOKEN.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(ADMIN_TOKEN));
+      if (!ok) return sendJson(res, 403, { error: 'كلمة المرور غلط', code: 'bad_password' });
+      res.setHeader('Set-Cookie', `${ADMIN_COOKIE}=${adminCookieValue()}; Path=/; Max-Age=43200; HttpOnly; SameSite=Lax`);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (pathname === '/api/admin/logout' && req.method === 'POST') {
+      res.setHeader('Set-Cookie', `${ADMIN_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (pathname === '/api/admin/state' && req.method === 'GET') {
+      if (!requireAdmin(req, res)) return;
+      const recent = [...jobs.values()].slice(-60).reverse().map((j) => {
+        const p = publicJob(j);
+        return { id: p.id, model: p.model, modelId: p.modelId, state: p.state, status: p.status, createdAt: p.createdAt, finishedAt: p.finishedAt, error: p.error, settings: p.settings };
+      });
+      return sendJson(res, 200, {
+        freeMode: FREE_MODE,
+        adminConfigured: Boolean(ADMIN_TOKEN),
+        models: studioModelList().map((m) => {
+          const reg = registryById(m.registryId);
+          return {
+            id: m.id,
+            name: m.name,
+            status: m.status,
+            lastVerified: m.lastVerified,
+            enabled: !(reg && reg.enabled === false),
+            availability: m.availability,
+            availabilityLabel: m.availabilityLabel,
+            why: m.why,
+            params: m.params,
+          };
+        }),
+        providers: keys.status(),
+        jobs: recent,
+        usage: usage.snapshot(),
+        storage: storageInfo(),
+        queue: { waiting: queue.length, running },
+        limits: RATE_LIMITS,
+      });
+    }
+
+    if (pathname === '/api/admin/model' && req.method === 'POST') {
+      if (!requireAdmin(req, res)) return;
+      const body = await readBody(req);
+      const id = String(body.id || '');
+      if (!registryById(id)) return sendJson(res, 404, { error: 'موديل مش موجود في السجل' });
+      const over = loadJson(REGISTRY_OVERRIDE, { models: {} });
+      over.models = over.models || {};
+      over.models[id] = Object.assign({}, over.models[id] || {}, { enabled: Boolean(body.enabled) });
+      over.updatedAt = nowIso();
+      await saveOverride(over);
+      registry = loadRegistry();
+      log('model toggle', id, body.enabled ? 'on' : 'off');
+      return sendJson(res, 200, { ok: true, model: registryById(id) });
+    }
+
+    if (pathname === '/api/admin/verify' && req.method === 'POST') {
+      if (!requireAdmin(req, res)) return;
+      const body = await readBody(req);
+      const id = String(body.id || '');
+      if (!registryById(id)) return sendJson(res, 404, { error: 'موديل مش موجود في السجل' });
+      const over = loadJson(REGISTRY_OVERRIDE, { models: {} });
+      over.models = over.models || {};
+      const patch = { lastVerified: nowIso().slice(0, 10) };
+      if (body.status && registry.statusVocabulary.includes(body.status)) patch.status = body.status;
+      over.models[id] = Object.assign({}, over.models[id] || {}, patch);
+      over.updatedAt = nowIso();
+      await saveOverride(over);
+      registry = loadRegistry();
+      return sendJson(res, 200, { ok: true, model: registryById(id) });
+    }
+
+    // ── المساعدة ──
+    if (pathname === '/api/help' && req.method === 'GET') {
+      return sendJson(res, 200, {
+        freeMode: {
+          on: FREE_MODE,
+          what: {
+            ar: 'FREE MODE شغّال معناها إن أي موديل مدفوع بيتمنع قبل ما يتبعت للمزوّد: السيرفر بيرفض الطلب وبيقول السبب. مفيش تحويل صامت لمزوّد مدفوع، ومفيش مفتاح بيتعرض في المتصفح.',
+            en: 'FREE MODE on means every paid model is blocked before it reaches a provider: the server rejects the request and names the reason. There is no silent routing to a paid provider, and no key is exposed to the browser.',
+          },
+          off: {
+            ar: 'لو FREE_MODE=0 اتظبط، الموديلات المدفوعة بتشتغل بس لو مفتاحها موجود — وكل تشغيل بيتخصم من رصيد المزوّد.',
+            en: 'With FREE_MODE=0, paid models run only when their key is configured, and every run is charged by the provider.',
+          },
+        },
+        providers: keys.status().map((p) => ({ id: p.id, label: p.label, env: p.env, extraEnv: p.extraEnv, usedBy: p.usedBy, note: p.note })),
+        limits: {
+          generatePerHour: RATE_LIMITS.generate.max,
+          uploadPerHour: RATE_LIMITS.upload.max,
+          enhancePerHour: RATE_LIMITS.enhance.max,
+          queueCap: 12,
+        },
+        upload: { maxMB: Math.round(MAX_UPLOAD_BYTES / 1048576), types: UPLOAD_TYPES, maxEdge: 8192, maxPixels: 40000000 },
+      });
     }
 
     if (pathname.startsWith('/api/jobs/') && req.method === 'DELETE') {
@@ -1641,6 +1970,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/generate' && req.method === 'POST') {
+      if (!rateLimit('generate', req, res)) return;
+      if (queue.length >= 12) {
+        res.setHeader('Retry-After', '120');
+        return sendJson(res, 429, { error: 'الطابور مليان (12 مهمة في الانتظار). جرّب بعد شوية.', code: 'queue_full' });
+      }
+      const jobOwner = ownerOf(req, res);
       const body = await readBody(req);
       const isStill = body.type === 'image';
       let prompt = String(body.prompt || '').trim();
@@ -1687,6 +2022,7 @@ const server = http.createServer(async (req, res) => {
           seed: Number.isFinite(Number(body.seed)) && Number(body.seed) > 0 ? Math.floor(Number(body.seed)) : null,
           count: 1,
           countIndex: 0,
+          owner: jobOwner,
         });
         enqueue(job);
         return sendJson(res, 202, { jobs: [publicJob(job)], batchId: job.id });
@@ -1798,6 +2134,7 @@ const server = http.createServer(async (req, res) => {
           count,
           countIndex: i,
           batchId,
+          owner: jobOwner,
           enhanced: Boolean(body.enhanced),
         }));
       }
@@ -1817,6 +2154,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname.startsWith('/media/')) {
       const name = path.basename(pathname.replace('/media/', ''));
       if (!/^[A-Za-z0-9._-]+$/.test(name)) { res.writeHead(400); return res.end('Bad path'); }
+      if (!canReadMedia(req, name)) { res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Forbidden'); }
       if (storage.state.durable && storage.state.healthy !== false) {
         const signed = await storage.signedUrl(name, 3600).catch(() => null);
         if (signed) { res.writeHead(302, { location: signed, 'cache-control': 'private, max-age=1800' }); return res.end(); }
@@ -1828,6 +2166,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname.startsWith('/generated/')) {
       const p = safeJoin(OUT_DIR, pathname.replace('/generated/', ''));
       if (!p) { res.writeHead(400); return res.end('Bad path'); }
+      if (!canReadMedia(req, path.basename(p))) { res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Forbidden'); }
       const dl = url.searchParams.get('download') === '1';
       return serveFile(res, p, { download: dl, cache: 'public, max-age=31536000, immutable' });
     }
@@ -1874,6 +2213,9 @@ server.listen(PORT, HOST, () => {
   log(`storage: driver=${storage.state.driver} bucket=${storage.state.bucket || '-'}`);
   if (storage.state.durable) {
     restoreGalleryIndex();
+    loadDurableOverride().then(() => { registry = loadRegistry(); log('registry override loaded from durable storage'); }).catch(() => {});
+    keys.load().catch(() => {});
+    usage.load().catch(() => {});
     storage.check().then((st) => {
       if (st.healthy) log('storage: دائم وشغّال ✓');
       else log('storage: مش متاح ✗', st.error || '');

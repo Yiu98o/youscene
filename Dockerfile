@@ -6,6 +6,8 @@ COPY package.json ./
 COPY server.js ./
 COPY storage.js ./
 COPY enhance.js ./
+COPY keys.js ./
+COPY usage.js ./
 COPY public ./public
 COPY data ./data
 RUN mkdir -p generated data
