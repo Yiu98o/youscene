@@ -1,6 +1,6 @@
 {
-  "schema": 1,
-  "updatedAt": "2026-12-12",
+  "schema": 2,
+  "updatedAt": "2026-12-13",
   "statusVocabulary": [
     "FREE_LOCAL",
     "FREE_QUOTA_AVAILABLE",
@@ -10,6 +10,15 @@
     "UNAVAILABLE",
     "NEEDS_VERIFICATION"
   ],
+  "statusMeaning": {
+    "FREE_LOCAL": { "ar": "بيشتغل هنا على السيرفر ده مجانًا بدون أي مفتاح", "en": "Runs here on this server, free, no key" },
+    "FREE_QUOTA_AVAILABLE": { "ar": "فيه حصة مجانية من المزوّد لسه متاحة", "en": "The provider has a free quota still available" },
+    "TRIAL_CREDITS": { "ar": "شغّال برصيد تجربة محدود", "en": "Works on limited trial credit" },
+    "USER_API_KEY_REQUIRED": { "ar": "محتاج مفتاح API بتاعك قبل ما يشتغل", "en": "Needs your own API key before it can run" },
+    "PAID_API": { "ar": "مدفوع لكل تشغيل — ممنوع في FREE MODE", "en": "Paid per run, blocked in FREE MODE" },
+    "UNAVAILABLE": { "ar": "مش ممكن يشتغل على الاستضافة دي", "en": "Cannot run on this host" },
+    "NEEDS_VERIFICATION": { "ar": "لسه محتاج تحقق قبل ما نعرضه كمتاح", "en": "Still needs verification before it counts as available" }
+  },
   "models": [
     {
       "id": "motion-local",
@@ -17,7 +26,7 @@
       "developer": "OpenVideo Studio",
       "version": "local",
       "license": "own code",
-      "modes": ["image-to-video", "text-to-video (via generated still)"],
+      "modes": ["image-to-video", "text-to-video"],
       "resolutions": ["480p", "720p", "1080p"],
       "duration": "2-15s",
       "audio": false,
@@ -29,8 +38,26 @@
       "repo": "https://github.com/Yiu98o/youscene",
       "docs": "https://github.com/Yiu98o/youscene#readme",
       "costNote": { "ar": "مجاني تمامًا — شغّال على CPU بدون أي مفتاح", "en": "Completely free, CPU only, no key" },
-      "limits": { "ar": "حركة كاميرا (زوم) على صورة ثابتة، مش توليد محتوى جديد", "en": "Camera move over a still image, not new content generation" },
-      "lastVerified": "2026-12-12"
+      "limits": { "ar": "حركة كاميرا وتدريج لوني على صورة، مش توليد محتوى جديد", "en": "Camera move and colour grade over an image, not new content generation" },
+      "why": { "ar": "", "en": "" },
+      "enable": { "ar": "", "en": "" },
+      "params": {
+        "modes": ["text-to-video", "image-to-video"],
+        "referenceImage": true,
+        "firstFrame": false,
+        "lastFrame": false,
+        "negativePrompt": false,
+        "duration": { "min": 2, "max": 15, "default": 5, "step": 1 },
+        "resolutions": ["480p", "720p", "1080p"],
+        "aspectRatios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+        "frameRates": [24, 30],
+        "audio": false,
+        "cameraPresets": ["static", "zoom-in", "zoom-out", "pan-left", "pan-right", "tilt-up", "tilt-down"],
+        "stylePresets": ["cinematic", "photorealistic", "commercial", "product", "documentary", "anime", "3d", "architectural", "nature", "social-reels", "educational"],
+        "count": { "min": 1, "max": 3 },
+        "promptMax": 2000
+      },
+      "lastVerified": "2026-12-13"
     },
     {
       "id": "minimax-h3",
@@ -51,6 +78,24 @@
       "docs": "https://wavespeed.ai/docs/docs-api/wavespeed-ai/minimax-h3/text-to-video",
       "costNote": { "ar": "مدفوع عند WaveSpeed: 480p ≈ $0.10 لكل 5 ثواني (بعد الخصم)", "en": "Paid on WaveSpeed: 480p ≈ $0.10 per 5s (discounted)" },
       "limits": { "ar": "الرصيد الحالي صفر — أي تشغيل بيرجع «رصيد غير كافٍ»", "en": "Current balance is zero, every run returns insufficient credits" },
+      "why": { "ar": "مدفوع لكل تشغيل، ورصيد WaveSpeed الحالي صفر. FREE MODE بيمنعه قبل ما يوصل للمزوّد.", "en": "Paid per run and the WaveSpeed balance is zero. FREE MODE blocks it before it reaches the provider." },
+      "enable": { "ar": "شحن رصيد WaveSpeed وإقفال FREE MODE (FREE_MODE=0).", "en": "Top up WaveSpeed credit and turn FREE MODE off (FREE_MODE=0)." },
+      "params": {
+        "modes": ["text-to-video", "image-to-video"],
+        "referenceImage": true,
+        "firstFrame": false,
+        "lastFrame": false,
+        "negativePrompt": false,
+        "duration": { "min": 3, "max": 15, "default": 5, "step": 1 },
+        "resolutions": ["480p", "540p", "768p", "1080p"],
+        "aspectRatios": ["16:9", "9:16", "1:1"],
+        "frameRates": [],
+        "audio": true,
+        "cameraPresets": [],
+        "stylePresets": ["cinematic", "photorealistic", "commercial", "product", "documentary", "anime", "3d", "architectural", "nature", "social-reels", "educational"],
+        "count": { "min": 1, "max": 1 },
+        "promptMax": 2000
+      },
       "lastVerified": "2026-12-12"
     },
     {
@@ -72,6 +117,24 @@
       "docs": "https://wavespeed.ai/docs/docs-api/kwaivgi/kling-v4.0/text-to-video",
       "costNote": { "ar": "مدفوع: 720p ≈ $0.71 لكل 5 ثواني", "en": "Paid: 720p ≈ $0.71 per 5s" },
       "limits": { "ar": "أغلى من رصيد التجربة المتاح", "en": "Costs more than the available trial credit" },
+      "why": { "ar": "مدفوع: 720p بحوالي 0.71 دولار لكل 5 ثواني، والرصيد صفر.", "en": "Paid: about $0.71 per 5s at 720p, and the balance is zero." },
+      "enable": { "ar": "شحن رصيد WaveSpeed وإقفال FREE MODE.", "en": "Top up WaveSpeed credit and turn FREE MODE off." },
+      "params": {
+        "modes": ["text-to-video", "image-to-video"],
+        "referenceImage": true,
+        "firstFrame": false,
+        "lastFrame": false,
+        "negativePrompt": false,
+        "duration": { "min": 3, "max": 30, "default": 5, "step": 1 },
+        "resolutions": ["720p", "1080p", "4k"],
+        "aspectRatios": ["16:9", "9:16", "1:1"],
+        "frameRates": [],
+        "audio": true,
+        "cameraPresets": [],
+        "stylePresets": ["cinematic", "photorealistic", "commercial", "product", "documentary", "anime", "3d", "architectural", "nature", "social-reels", "educational"],
+        "count": { "min": 1, "max": 1 },
+        "promptMax": 2000
+      },
       "lastVerified": "2026-12-12"
     },
     {
@@ -93,6 +156,24 @@
       "docs": "https://wavespeed.ai/docs/docs-api/bytedance/seedance-2.5/text-to-video",
       "costNote": { "ar": "مدفوع: 480p ≈ $0.81 لكل 5 ثواني", "en": "Paid: 480p ≈ $0.81 per 5s" },
       "limits": { "ar": "أغلى من رصيد التجربة المتاح", "en": "Costs more than the available trial credit" },
+      "why": { "ar": "مدفوع: 480p بحوالي 0.81 دولار لكل 5 ثواني، والرصيد صفر.", "en": "Paid: about $0.81 per 5s at 480p, and the balance is zero." },
+      "enable": { "ar": "شحن رصيد WaveSpeed وإقفال FREE MODE.", "en": "Top up WaveSpeed credit and turn FREE MODE off." },
+      "params": {
+        "modes": ["text-to-video", "image-to-video"],
+        "referenceImage": true,
+        "firstFrame": false,
+        "lastFrame": false,
+        "negativePrompt": false,
+        "duration": { "min": 4, "max": 30, "default": 5, "step": 1 },
+        "resolutions": ["480p", "720p", "1080p", "4k"],
+        "aspectRatios": ["16:9", "9:16", "1:1"],
+        "frameRates": [],
+        "audio": false,
+        "cameraPresets": [],
+        "stylePresets": ["cinematic", "photorealistic", "commercial", "product", "documentary", "anime", "3d", "architectural", "nature", "social-reels", "educational"],
+        "count": { "min": 1, "max": 1 },
+        "promptMax": 2000
+      },
       "lastVerified": "2026-12-12"
     },
     {
@@ -114,6 +195,24 @@
       "docs": "https://fal.ai/models/fal-ai/ltx-2-19b/text-to-video",
       "costNote": { "ar": "على fal بمفتاحك — مش متجرّب من عندنا", "en": "Runs on fal with your own key, not tested by us" },
       "limits": { "ar": "WaveSpeed مش بيشيله، ولازم مفتاح fal", "en": "Not carried by WaveSpeed, needs a fal key" },
+      "why": { "ar": "محتاج مفتاح fal خاص بيك، ومفيش مفتاح متظبط هنا.", "en": "Needs your own fal key and none is configured here." },
+      "enable": { "ar": "ضيف FAL_KEY أو LTX_API_KEY في متغيرات البيئة، واقفل FREE MODE.", "en": "Add FAL_KEY or LTX_API_KEY to the environment and turn FREE MODE off." },
+      "params": {
+        "modes": ["text-to-video", "image-to-video"],
+        "referenceImage": true,
+        "firstFrame": false,
+        "lastFrame": false,
+        "negativePrompt": false,
+        "duration": { "min": 5, "max": 10, "default": 5, "step": 1 },
+        "resolutions": ["720p", "1080p"],
+        "aspectRatios": ["16:9", "9:16", "1:1"],
+        "frameRates": [],
+        "audio": false,
+        "cameraPresets": [],
+        "stylePresets": ["cinematic", "photorealistic", "commercial", "product", "documentary", "anime", "3d", "architectural", "nature", "social-reels", "educational"],
+        "count": { "min": 1, "max": 1 },
+        "promptMax": 2000
+      },
       "lastVerified": "2026-12-12"
     },
     {
@@ -135,6 +234,9 @@
       "docs": "https://github.com/Lightricks/LTX-Video",
       "costNote": { "ar": "مجاني لو عندك GPU — إحنا مش عندنا", "en": "Free if you own a GPU, we do not have one" },
       "limits": { "ar": "Render المجاني مفيش فيه GPU، فالتشغيل الذاتي مستحيل هنا", "en": "Render free has no GPU, so self-hosting is impossible here" },
+      "why": { "ar": "الاستضافة الحالية CPU بس من غير GPU، والموديل ده محتاج كارت شاشة عشان يشتغل.", "en": "This host is CPU-only with no GPU, and this model needs one to run." },
+      "enable": { "ar": "استضافة على جهاز فيه GPU، أو استخدام نسخة مستضافة بمفتاح.", "en": "Host it on a machine with a GPU, or use a hosted version with a key." },
+      "params": { "modes": [], "referenceImage": false, "firstFrame": false, "lastFrame": false, "negativePrompt": false, "duration": null, "resolutions": [], "aspectRatios": [], "frameRates": [], "audio": false, "cameraPresets": [], "stylePresets": [], "count": { "min": 1, "max": 1 }, "promptMax": 2000 },
       "lastVerified": "2026-12-12"
     },
     {
@@ -156,6 +258,9 @@
       "docs": "https://github.com/Tencent-Hunyuan/HunyuanVideo",
       "costNote": { "ar": "مجاني لو عندك GPU", "en": "Free if you own a GPU" },
       "limits": { "ar": "محتاج GPU مش موجود على الخطة المجانية", "en": "Requires a GPU that the free tier does not have" },
+      "why": { "ar": "محتاج كارت شاشة 24 جيجا على الأقل، والاستضافة الحالية CPU بس.", "en": "Needs at least 24GB of VRAM; this host is CPU-only." },
+      "enable": { "ar": "جهاز فيه GPU، أو نسخة مستضافة بمفتاح.", "en": "A GPU machine, or a hosted version with a key." },
+      "params": { "modes": [], "referenceImage": false, "firstFrame": false, "lastFrame": false, "negativePrompt": false, "duration": null, "resolutions": [], "aspectRatios": [], "frameRates": [], "audio": false, "cameraPresets": [], "stylePresets": [], "count": { "min": 1, "max": 1 }, "promptMax": 2000 },
       "lastVerified": "2026-12-12"
     },
     {
@@ -177,6 +282,9 @@
       "docs": "https://github.com/Wan-Video/Wan2.2",
       "costNote": { "ar": "مجاني لو عندك GPU", "en": "Free if you own a GPU" },
       "limits": { "ar": "محتاج GPU مش موجود على الخطة المجانية", "en": "Requires a GPU that the free tier does not have" },
+      "why": { "ar": "محتاج كارت شاشة، والاستضافة الحالية CPU بس.", "en": "Needs a GPU; this host is CPU-only." },
+      "enable": { "ar": "جهاز فيه GPU، أو نسخة مستضافة بمفتاح.", "en": "A GPU machine, or a hosted version with a key." },
+      "params": { "modes": [], "referenceImage": false, "firstFrame": false, "lastFrame": false, "negativePrompt": false, "duration": null, "resolutions": [], "aspectRatios": [], "frameRates": [], "audio": false, "cameraPresets": [], "stylePresets": [], "count": { "min": 1, "max": 1 }, "promptMax": 2000 },
       "lastVerified": "2026-12-12"
     },
     {
@@ -198,6 +306,9 @@
       "docs": "https://github.com/THUDM/CogVideo",
       "costNote": { "ar": "مجاني لو عندك GPU", "en": "Free if you own a GPU" },
       "limits": { "ar": "محتاج GPU مش موجود على الخطة المجانية", "en": "Requires a GPU that the free tier does not have" },
+      "why": { "ar": "محتاج كارت شاشة، والاستضافة الحالية CPU بس.", "en": "Needs a GPU; this host is CPU-only." },
+      "enable": { "ar": "جهاز فيه GPU، أو نسخة مستضافة بمفتاح.", "en": "A GPU machine, or a hosted version with a key." },
+      "params": { "modes": [], "referenceImage": false, "firstFrame": false, "lastFrame": false, "negativePrompt": false, "duration": null, "resolutions": [], "aspectRatios": [], "frameRates": [], "audio": false, "cameraPresets": [], "stylePresets": [], "count": { "min": 1, "max": 1 }, "promptMax": 2000 },
       "lastVerified": "2026-12-12"
     },
     {
@@ -219,6 +330,9 @@
       "docs": "https://developers.cloudflare.com/workers-ai/models/",
       "costNote": { "ar": "فيه حصة مجانية يومية للـWorkers AI، بس مش متأكد إن فيها موديل فيديو", "en": "Workers AI has a daily free allocation, but we have not confirmed a video model" },
       "limits": { "ar": "محتاج تحقق من كتالوج الموديلات قبل ما نعتبره متاح", "en": "Must be verified against the model catalog before it counts as available" },
+      "why": { "ar": "لسه ما تحققناش إن كتالوج Workers AI فيه موديل فيديو شغّال بالحصة المجانية.", "en": "We have not yet confirmed that the Workers AI catalog has a video model that runs on the free allocation." },
+      "enable": { "ar": "مراجعة كتالوج Workers AI وتسجيل النتيجة هنا بتاريخ التحقق.", "en": "Check the Workers AI catalog and record the result here with a verification date." },
+      "params": { "modes": [], "referenceImage": false, "firstFrame": false, "lastFrame": false, "negativePrompt": false, "duration": null, "resolutions": [], "aspectRatios": [], "frameRates": [], "audio": false, "cameraPresets": [], "stylePresets": [], "count": { "min": 1, "max": 1 }, "promptMax": 2000 },
       "lastVerified": null
     },
     {
@@ -240,6 +354,24 @@
       "docs": "https://replicate.com/docs",
       "costNote": { "ar": "مدفوع بحسب الموديل اللي تختاره", "en": "Paid, price depends on the chosen model" },
       "limits": { "ar": "مش متجرّب عندنا (مفيش مفتاح)", "en": "Not tested here (no key)" },
+      "why": { "ar": "محتاج توكن Replicate، ومفيش توكن متظبط.", "en": "Needs a Replicate token, and none is configured." },
+      "enable": { "ar": "ضيف REPLICATE_API_TOKEN، واقفل FREE MODE.", "en": "Add REPLICATE_API_TOKEN and turn FREE MODE off." },
+      "params": {
+        "modes": ["text-to-video", "image-to-video"],
+        "referenceImage": true,
+        "firstFrame": false,
+        "lastFrame": false,
+        "negativePrompt": false,
+        "duration": { "min": 1, "max": 30, "default": 5, "step": 1 },
+        "resolutions": [],
+        "aspectRatios": ["16:9", "9:16", "1:1"],
+        "frameRates": [],
+        "audio": false,
+        "cameraPresets": [],
+        "stylePresets": ["cinematic", "photorealistic", "commercial", "product", "documentary", "anime", "3d", "architectural", "nature", "social-reels", "educational"],
+        "count": { "min": 1, "max": 1 },
+        "promptMax": 2000
+      },
       "lastVerified": "2026-12-12"
     }
   ]

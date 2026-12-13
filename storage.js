@@ -201,4 +201,28 @@ function info() {
   };
 }
 
-module.exports = { ENV, state, configured, check, put, publicUrl, signedUrl, info };
+module.exports = { ENV, state, configured, check, put, publicUrl, signedUrl, info, remove };
+
+// حذف ملف من المخزن الدائم (بيتستدعى لما حد يمسح عنصر من المكتبة)
+async function remove(key) {
+  if (!key) return { removed: false, reason: 'no_key' };
+  if (state.driver === 'supabase') {
+    const res = await fetch(`${ENV.supabaseUrl}/storage/v1/object/${ENV.supabaseBucket}/${key}`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${ENV.supabaseKey}` },
+    });
+    if (!res.ok && res.status !== 404) {
+      const text = await res.text().catch(() => '');
+      throw Object.assign(new Error(`حذف الملف فشل (${res.status}) ${text.slice(0, 200)}`), { code: 'storage_delete_failed' });
+    }
+    return { removed: true, driver: 'supabase' };
+  }
+  if (state.driver !== 's3') return { removed: false, reason: 'not_durable' };
+  const req = signedHeaders({ method: 'DELETE', key });
+  const res = await fetch(req.url, { method: 'DELETE', headers: req.headers });
+  if (!res.ok && res.status !== 404) {
+    const text = await res.text().catch(() => '');
+    throw Object.assign(new Error(`حذف الملف فشل (${res.status}) ${text.slice(0, 200)}`), { code: 'storage_delete_failed' });
+  }
+  return { removed: true, driver: 's3' };
+}

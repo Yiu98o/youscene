@@ -14,6 +14,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const storage = require('./storage');
+const enhanceLib = require('./enhance');
 
 // ─────────────────────────── env ───────────────────────────
 function loadEnv() {
@@ -103,7 +104,10 @@ const ASPECTS = {
   '3:4': { w: 576, h: 768 },
   '16:9': { w: 768, h: 432 },
   '9:16': { w: 432, h: 768 },
+  '21:9': { w: 768, h: 330 },
 };
+// نسب الأبعاد الحقيقية — بتستخدم في حساب مقاس فيديو الحركة
+const ASPECT_RATIO = { '1:1': 1, '4:3': 4 / 3, '3:4': 3 / 4, '16:9': 16 / 9, '9:16': 9 / 16, '21:9': 21 / 9 };
 
 /** read real pixel size from jpeg/png bytes */
 function imageSize(buf) {
@@ -207,6 +211,19 @@ function saveGallery() {
   }, 150);
 }
 
+/** نسخة على التخزين الدائم لملف محلي — بترجع اللينك اللي بيتعرض للزائر */
+async function persistLocalFile(name, mime) {
+  if (!storage.state.durable) return { storedOn: 'disk' };
+  try {
+    const buf = await fs.promises.readFile(path.join(OUT_DIR, name));
+    await storage.put(name, buf, mime);
+    return { storedOn: storage.state.driver, storageKey: name, url: `/media/${name}` };
+  } catch (err) {
+    log('storage-error', name, err.code || '', err.message);
+    return { storedOn: 'disk-only', storageError: err.message };
+  }
+}
+
 async function addToGallery(job) {
   const r = job.result || {};
   const item = {
@@ -215,31 +232,47 @@ async function addToGallery(job) {
     kind: job.kind || job.type,
     url: r.url,
     poster: r.poster || null,
+    thumb: r.thumb || (r.type === 'image' ? r.url : null),
     prompt: job.prompt,
+    promptEnglish: r.promptEnglish || null,
+    negativePrompt: job.negativePrompt || null,
     model: r.model || job.model || null,
+    modelId: job.provider || null,
     provider: r.provider || job.provider || null,
     width: r.width || null,
     height: r.height || null,
     duration: r.duration || null,
+    fps: r.fps || job.fps || null,
     seed: job.seed || null,
     bytes: r.bytes || null,
     createdAt: nowIso(),
+    status: 'ready',
+    settings: {
+      mode: job.mode || job.type,
+      aspect: job.aspect || null,
+      resolution: job.resolution || null,
+      duration: job.duration || null,
+      fps: job.fps || null,
+      camera: job.camera || null,
+      style: job.style || null,
+      audio: Boolean(job.audio),
+      count: job.count || 1,
+      countIndex: job.countIndex || 0,
+      sourceId: job.sourceId || null,
+      enhanced: Boolean(job.enhanced),
+    },
   };
-  // نسخة على التخزين الدائم (لو متظبط) — ومن غير ما نفشل الوظيفة لو الرفع وقع
   item.localUrl = item.url;
   if (storage.state.durable && r.file) {
-    try {
-      const buf = await fs.promises.readFile(path.join(OUT_DIR, r.file));
-      const mime = r.type === 'video' ? 'video/mp4' : 'image/jpeg';
-      await storage.put(r.file, buf, mime);
-      item.storedOn = storage.state.driver;
-      item.storageKey = r.file;
-      // اللينك اللي بيتعرض للزائر بيعدي على السيرفر، والسيرفر بيعمل لينك موقّت للبكت الخاص
-      item.url = `/media/${r.file}`;
-    } catch (err) {
-      item.storedOn = 'disk-only';
-      item.storageError = err.message;
-      log('storage-error', job.id, err.code || '', err.message);
+    job.state = 'storing';
+    job.note = 'بنرفع الملف على التخزين الدائم…';
+    const stored = await persistLocalFile(r.file, r.type === 'video' ? 'video/mp4' : 'image/jpeg');
+    item.storedOn = stored.storedOn;
+    if (stored.storageKey) { item.storageKey = stored.storageKey; item.url = stored.url; }
+    if (stored.storageError) item.storageError = stored.storageError;
+    if (r.thumbFile) {
+      const t = await persistLocalFile(r.thumbFile, 'image/jpeg');
+      if (t.storageKey) { item.thumbKey = t.storageKey; item.thumb = t.url; }
     }
   } else {
     item.storedOn = 'disk';
@@ -273,9 +306,24 @@ function publicJob(job) {
     state: job.state || (job.status === 'done' ? 'completed' : job.status === 'error' ? 'failed' : job.status),
     type: job.type,
     kind: job.kind || job.type,
+    mode: job.mode || null,
     prompt: job.prompt,
+    negativePrompt: job.negativePrompt || null,
     model: job.model || null,
+    modelId: job.provider || null,
     provider: job.provider || null,
+    batchId: job.batchId || null,
+    count: job.count || 1,
+    countIndex: job.countIndex || 0,
+    settings: {
+      aspect: job.aspect || null,
+      resolution: job.resolution || null,
+      duration: job.duration || null,
+      fps: job.fps || null,
+      camera: job.camera || null,
+      style: job.style || null,
+      audio: Boolean(job.audio),
+    },
     queuePosition: job.queuePosition || 0,
     waitSeconds: Math.ceil(waitMs / 1000),
     note: job.note || null,
@@ -735,109 +783,174 @@ function run(cmd, args, timeout = 180000) {
   });
 }
 
-async function cinematicMove(imageFile, { width, height, seconds }) {
+/** حركة كاميرا حقيقية على صورة ثابتة: كل بريست بيتحول لتعبير zoompan */
+function cameraExpr(camera, frames, W, H, fps) {
+  const cx = 'iw/2-(iw/zoom/2)';
+  const cy = 'ih/2-(ih/zoom/2)';
+  const last = Math.max(1, frames - 1);
+  const tail = `d=${frames}:s=${W}x${H}:fps=${fps}`;
+  switch (camera) {
+    case 'zoom-in':
+      return `zoompan=z='min(1+0.0018*on,1.28)':x='${cx}':y='${cy}':${tail}`;
+    case 'zoom-out':
+      return `zoompan=z='max(1.28-0.0018*on,1.0)':x='${cx}':y='${cy}':${tail}`;
+    case 'pan-right':
+      return `zoompan=z='1.16':x='(iw-iw/zoom)*(on/${last})':y='${cy}':${tail}`;
+    case 'pan-left':
+      return `zoompan=z='1.16':x='(iw-iw/zoom)*(1-on/${last})':y='${cy}':${tail}`;
+    case 'tilt-down':
+      return `zoompan=z='1.16':x='${cx}':y='(ih-ih/zoom)*(on/${last})':${tail}`;
+    case 'tilt-up':
+      return `zoompan=z='1.16':x='${cx}':y='(ih-ih/zoom)*(1-on/${last})':${tail}`;
+    case 'static':
+    default:
+      return null;
+  }
+}
+
+async function cinematicMove(imageFile, { width, height, seconds, fps = 30, camera = 'zoom-in', grade = '' }) {
   const bin = ffmpegBin();
   if (!bin) throw new ProviderError('ffmpeg غير متاح على الجهاز، فمش ممكن نعمل الحركة السينمائية', 'no_ffmpeg');
   const W = width % 2 ? width - 1 : width;
   const H = height % 2 ? height - 1 : height;
   const dur = Math.min(15, Math.max(2, Number(seconds) || 5));
-  const fps = 30;
-  const frames = dur * fps;
+  const FPS = [24, 30].includes(Number(fps)) ? Number(fps) : 30;
+  const frames = Math.max(2, Math.round(dur * FPS));
   // المقاسات الكبيرة (1080p+) بتاخد وقت أطول على CPU مشترك: تكبير أقل + preset أسرع
   const heavy = W * H > 1200000;
-  const up = heavy ? 1.4 : 2;
+  const up = heavy ? 1.25 : 1.6;
   const upW = Math.round((W * up) / 2) * 2;
   const upH = Math.round((H * up) / 2) * 2;
   const outName = `vid_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}.mp4`;
   const outPath = path.join(OUT_DIR, outName);
-  const vf = [
-    `scale=${upW}:${upH}:force_original_aspect_ratio=increase`,
-    `crop=${upW}:${upH}`,
-    `zoompan=z='min(1.0+0.0016*on,1.22)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${W}x${H}:fps=${fps}`,
-    'format=yuv420p',
-  ].join(',');
+  const move = cameraExpr(camera, frames, W, H, FPS);
+  const chain = [];
+  if (move) {
+    chain.push(`scale=${upW}:${upH}:force_original_aspect_ratio=increase`, `crop=${upW}:${upH}`, move);
+  } else {
+    chain.push(`scale=${W}:${H}:force_original_aspect_ratio=increase`, `crop=${W}:${H}`, `fps=${FPS}`);
+  }
+  if (grade) chain.push(grade);
+  chain.push('format=yuv420p');
   await run(bin, [
-    '-y', '-loop', '1', '-framerate', String(fps), '-i', path.join(OUT_DIR, imageFile),
-    '-vf', vf, '-t', String(dur), '-r', String(fps),
+    '-y', '-loop', '1', '-framerate', String(FPS), '-i', path.join(OUT_DIR, imageFile),
+    '-vf', chain.join(','), '-t', String(dur), '-r', String(FPS),
     '-c:v', 'libx264', '-preset', heavy ? 'veryfast' : 'medium', '-crf', heavy ? '22' : '20',
-    '-movflags', '+faststart', outPath,
+    '-pix_fmt', 'yuv420p', '-movflags', '+faststart', outPath,
   ], heavy ? 900000 : 300000);
   const st = await fs.promises.stat(outPath);
-  return { name: outName, bytes: st.size, duration: dur, width: W, height: H };
+  return { name: outName, bytes: st.size, duration: dur, width: W, height: H, fps: FPS, camera: camera || 'static' };
+}
+
+/** صورة مصغّرة حقيقية من أول الفيديو (بتستخدم في المكتبة) */
+async function makeThumb(videoFile) {
+  const bin = ffmpegBin();
+  if (!bin) return null;
+  const name = `thumb_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}.jpg`;
+  const out = path.join(OUT_DIR, name);
+  for (const ss of ['0.5', '0']) {
+    try {
+      await run(bin, ['-y', '-ss', ss, '-i', path.join(OUT_DIR, videoFile), '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '4', out], 60000);
+      const st = await fs.promises.stat(out);
+      if (st.size > 0) return name;
+    } catch (err) {
+      log('thumb failed at', ss, err.message);
+    }
+  }
+  return null;
 }
 
 // ─────────────────────────── job runners ───────────────────────────
+
+function aspectDims(aspect, resolution) {
+  const ratio = ASPECT_RATIO[aspect] || 1;
+  const longEdge = MOTION_RESOLUTIONS[resolution] || MOTION_MAX_EDGE;
+  let w;
+  let h;
+  if (ratio >= 1) { w = longEdge; h = Math.round(longEdge / ratio); } else { h = longEdge; w = Math.round(longEdge * ratio); }
+  w = Math.max(2, w - (w % 2));
+  h = Math.max(2, h - (h % 2));
+  return { width: w, height: h };
+}
+
+/** الحركة المحلية: صورة (مرفوعة أو مولّدة) + حركة كاميرا + تدريج لوني → mp4 */
+async function motionJob(job) {
+  let still = null;
+  if (job.sourceImage) {
+    still = { url: job.sourceImage.url, file: path.basename(job.sourceImage.url), width: job.sourceImage.width, height: job.sourceImage.height };
+  } else if (job.sourceId) {
+    const src = gallery.find((g) => g.id === job.sourceId);
+    if (!src) throw new ProviderError('الصورة المطلوبة مش موجودة في المكتبة', 'not_found');
+    still = { url: src.url, file: path.basename(src.url), width: src.width, height: src.height };
+  } else {
+    const img = await generateStill(job);
+    still = { url: img.url, file: img.file, width: img.width, height: img.height };
+  }
+  let outW;
+  let outH;
+  if (job.aspect && job.aspect !== 'auto' && ASPECT_RATIO[job.aspect]) {
+    const d = aspectDims(job.aspect, job.resolution);
+    outW = d.width;
+    outH = d.height;
+  } else {
+    const srcW = Number(still.width) || 1024;
+    const srcH = Number(still.height) || 1024;
+    const longEdge = MOTION_RESOLUTIONS[job.resolution] || MOTION_MAX_EDGE;
+    const k = Math.min(2, longEdge / Math.max(srcW, srcH));
+    outW = Math.max(2, Math.round(srcW * k));
+    outH = Math.max(2, Math.round(srcH * k));
+  }
+  job.state = 'encoding';
+  job.note = `بنعمل الحركة (${job.camera || 'zoom-in'}) وتدريج «${job.style || 'none'}»…`;
+  const grade = enhanceLib.gradeFor(job.style || '');
+  const out = await cinematicMove(still.file, {
+    width: outW,
+    height: outH,
+    seconds: job.duration || 5,
+    fps: job.fps || 30,
+    camera: job.camera || 'zoom-in',
+    grade,
+  });
+  const thumb = await makeThumb(out.name);
+  return {
+    type: 'video',
+    url: `/generated/${out.name}`,
+    poster: still.url,
+    thumb: thumb ? `/generated/${thumb}` : still.url,
+    thumbFile: thumb,
+    width: out.width,
+    height: out.height,
+    duration: out.duration,
+    fps: out.fps,
+    bytes: out.bytes,
+    file: out.name,
+    model: 'cinematic-move (ffmpeg)',
+    provider: 'local',
+  };
+}
 
 async function runJob(job) {
   if (job.type === 'image') {
     return await generateStill(job);
   }
 
-  if (job.type === 'video') {
-    const def = modelById(job.provider);
-    const route = def ? activeRoute(def) : null;
-    if (route && route.host === 'wavespeed') return await wavespeedVideo(job, def);
-    if (def && def.host === 'fal' && def.id !== 'fal') return await falModelVideo(job, def);
-    const provider = (def && def.host) || job.provider || (ENV.replicateToken ? 'replicate' : ENV.falKey ? 'fal' : '');
-    if (provider === 'replicate') {
-      if (!ENV.replicateToken) throw new ProviderError('مفتاح Replicate مش متظبط — ده اختياري. المسار المجاني (حركة سينمائية) شغّال من غير أي مفتاح.', 'no_key');
-      return await replicateVideo(job);
-    }
-    if (provider === 'fal') {
-      if (!ENV.falKey) throw new ProviderError('مفتاح fal.ai مش متظبط — ده اختياري. المسار المجاني (حركة سينمائية) شغّال من غير أي مفتاح.', 'no_key');
-      return await falVideo(job);
-    }
-    throw new ProviderError('مفيش مزوّد فيديو متظبط. ده اختياري تمامًا — استخدم «حركة سينمائية» المجانية من غير أي مفتاح.', 'no_key');
-  }
+  const def = modelById(job.provider);
+  if (!def) throw new ProviderError('موديل مش موجود في سجل الموديلات', 'unknown_model');
+  if (def.free && def.host === 'local') return await motionJob(job);
 
-  if (job.type === 'motion') {
-    // local: still image + slow cinematic zoom → mp4 (no key needed)
-    let still = null;
-    if (job.sourceImage) {
-      // صورة رفعها المستخدم = أول فريم بدل ما نولّد صورة من النص
-      still = {
-        url: job.sourceImage.url,
-        file: path.basename(job.sourceImage.url),
-        width: job.sourceImage.width,
-        height: job.sourceImage.height,
-      };
-    } else if (job.sourceId) {
-      const src = gallery.find((g) => g.id === job.sourceId);
-      if (!src) throw new ProviderError('الصورة المطلوبة مش موجودة في المعرض', 'not_found');
-      still = { url: src.url, file: path.basename(src.url), width: src.width, height: src.height };
-    } else {
-      const img = await generateStill(job);
-      still = { url: img.url, file: img.file, width: img.width, height: img.height };
-    }
-    // مقاس الفيديو: نفس نسبة الصورة، والضلع الأطول حسب الجودة المطلوبة
-    const srcW = Number(still.width) || 1024;
-    const srcH = Number(still.height) || 1024;
-    const longEdge = MOTION_RESOLUTIONS[job.resolution] || MOTION_MAX_EDGE;
-    const k = Math.min(2, longEdge / Math.max(srcW, srcH));
-    const outW = Math.max(2, Math.round(srcW * k));
-    const outH = Math.max(2, Math.round(srcH * k));
-    job.state = 'processing';
-    job.note = 'بنعمل الحركة السينمائية…';
-    const out = await cinematicMove(still.file, {
-      width: outW,
-      height: outH,
-      seconds: job.duration || 5,
-    });
-    return {
-      type: 'video',
-      url: `/generated/${out.name}`,
-      poster: still.url,
-      width: out.width,
-      height: out.height,
-      duration: out.duration,
-      bytes: out.bytes,
-      file: out.name,
-      model: 'cinematic-move (ffmpeg)',
-      provider: 'local',
-    };
+  const route = activeRoute(def);
+  if (route && route.host === 'wavespeed') return await wavespeedVideo(job, def);
+  if (def.host === 'fal') return await falModelVideo(job, def);
+  const provider = def.host || job.provider || '';
+  if (provider === 'replicate') {
+    if (!ENV.replicateToken) throw new ProviderError('مفتاح Replicate مش متظبط — ده اختياري. المسار المجاني (حركة سينمائية) شغّال من غير أي مفتاح.', 'no_key');
+    return await replicateVideo(job);
   }
-
-  throw new ProviderError('نوع غير معروف', 'bad_type');
+  if (provider === 'fal') {
+    if (!ENV.falKey) throw new ProviderError('مفتاح fal.ai مش متظبط — ده اختياري. المسار المجاني (حركة سينمائية) شغّال من غير أي مفتاح.', 'no_key');
+    return await falVideo(job);
+  }
+  throw new ProviderError('مفيش مزوّد فيديو متظبط للموديل ده.', 'no_key');
 }
 
 // ─────────────────────────── HTTP ───────────────────────────
@@ -943,7 +1056,13 @@ const CONFIG_PUBLIC = () => ({
     updatedAt: registry.updatedAt,
     statuses: registry.statusVocabulary,
   },
-  version: '1.1.0',
+  version: '1.2.0',
+  studio: {
+    modelsEndpoint: '/api/models',
+    presetsEndpoint: '/api/presets',
+    enhanceEndpoint: '/api/enhance',
+    local: true,
+  },
   pricing: { endpoint: '/api/pricing', source: 'wavespeed' },
   upload: {
     maxMB: Math.round(MAX_UPLOAD_BYTES / 1048576),
@@ -1117,14 +1236,6 @@ const VIDEO_MODELS = [
     host: 'replicate',
     keyEnv: 'REPLICATE_API_TOKEN',
   },
-  {
-    id: 'fal',
-    label: 'fal.ai (عام)',
-    host: 'fal',
-    keyEnv: 'FAL_KEY',
-    t2v: 'fal-ai/kling-video/v1.6/standard/text-to-video',
-    i2v: 'fal-ai/kling-video/v1.6/standard/image-to-video',
-  },
 ];
 
 function modelById(id) {
@@ -1171,6 +1282,93 @@ function modelEndpoint(def, withImage) {
   return def.t2v || '';
 }
 
+// ─────────────── قدرات الموديلات: اللي الواجهة بتعرضه واللي السيرفر بيقبله ───────────────
+const DEFAULT_PARAMS = {
+  modes: [],
+  referenceImage: false,
+  firstFrame: false,
+  lastFrame: false,
+  negativePrompt: false,
+  duration: null,
+  resolutions: [],
+  aspectRatios: [],
+  frameRates: [],
+  audio: false,
+  cameraPresets: [],
+  stylePresets: [],
+  count: { min: 1, max: 1 },
+  promptMax: 2000,
+};
+
+const AVAILABILITY = {
+  usable: { ar: 'شغّال دلوقتي', en: 'Usable now' },
+  free_mode_blocked: { ar: 'ممنوع في FREE MODE', en: 'Blocked by FREE MODE' },
+  needs_key: { ar: 'محتاج مفتاح', en: 'Needs a key' },
+  no_gpu: { ar: 'محتاج GPU', en: 'Needs a GPU' },
+  needs_verification: { ar: 'محتاج تحقق', en: 'Needs verification' },
+  not_installable: { ar: 'مش قابل للتشغيل هنا', en: 'Not installable here' },
+};
+
+function studioParams(reg) {
+  const raw = (reg && reg.params) || {};
+  const p = Object.assign({}, DEFAULT_PARAMS, raw);
+  p.count = Object.assign({ min: 1, max: 1 }, raw.count || {});
+  return p;
+}
+
+/** ليه الموديل متاح أو مش متاح — من بيانات السجل + حالة التشغيل الفعلية */
+function availabilityOf(def, reg, params) {
+  if (reg && reg.status === 'UNAVAILABLE') return 'no_gpu';
+  if (reg && reg.status === 'NEEDS_VERIFICATION') return 'needs_verification';
+  if (!params.modes || !params.modes.length) return 'not_installable';
+  if (def.free) return 'usable';
+  if (FREE_MODE) return 'free_mode_blocked';
+  if (activeRoute(def)) return 'usable';
+  return 'needs_key';
+}
+
+function whyNotUsable(def, reg) {
+  const why = (reg && reg.why && reg.why.ar) || '';
+  const enable = (reg && reg.enable && reg.enable.ar) || '';
+  return [`«${def.label}» مش متاح للتشغيل دلوقتي.`, why, enable ? `عشان يشتغل: ${enable}` : ''].filter(Boolean).join(' ');
+}
+
+function studioModelList() {
+  return VIDEO_MODELS.map((def) => {
+    const reg = registryById(def.registryId) || null;
+    const params = studioParams(reg);
+    const route = activeRoute(def);
+    const availability = availabilityOf(def, reg, params);
+    return {
+      id: def.id,
+      label: def.label,
+      name: (reg && reg.name) || def.label,
+      developer: (reg && reg.developer) || null,
+      version: (reg && reg.version) || null,
+      registryId: def.registryId || null,
+      wired: Boolean(reg),
+      status: (reg && reg.status) || null,
+      lastVerified: (reg && reg.lastVerified) || null,
+      license: (reg && reg.license) || null,
+      gpu: (reg && reg.gpu) || null,
+      api: (reg && reg.api) || null,
+      repo: (reg && reg.repo) || null,
+      docs: (reg && reg.docs) || null,
+      free: Boolean(def.free),
+      availability,
+      availabilityLabel: AVAILABILITY[availability],
+      why: (reg && reg.why) || { ar: '', en: '' },
+      enable: (reg && reg.enable) || { ar: '', en: '' },
+      costNote: (reg && reg.costNote) || null,
+      limits: (reg && reg.limits) || null,
+      configured: def.free ? Boolean(ffmpegBin()) : Boolean(route),
+      via: route ? route.label : null,
+      keys: modelKeyNames(def),
+      params,
+    };
+  });
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = decodeURIComponent(url.pathname);
@@ -1202,12 +1400,18 @@ const server = http.createServer(async (req, res) => {
       if (idx === -1) return sendJson(res, 404, { error: 'not_found' });
       const [item] = gallery.splice(idx, 1);
       saveGallery();
-      for (const f of [item.url, item.poster]) {
+      // الملفات: النسخة المحلية والنسخة الدائمة
+      for (const f of [item.url, item.poster, item.thumb]) {
         if (!f) continue;
         const p = safeJoin(OUT_DIR, path.basename(f));
         if (p) fs.unlink(p, () => {});
       }
-      return sendJson(res, 200, { deleted: id });
+      const removedKeys = [];
+      for (const k of [item.storageKey, item.thumbKey]) {
+        if (!k) continue;
+        try { await storage.remove(k); removedKeys.push(k); } catch (err) { log('storage delete failed', k, err.message); }
+      }
+      return sendJson(res, 200, { deleted: id, storageRemoved: removedKeys });
     }
 
     if (pathname === '/api/settings' && req.method === 'GET') {
@@ -1271,11 +1475,42 @@ const server = http.createServer(async (req, res) => {
         createdAt: nowIso(),
         uploaded: true,
       };
+      if (storage.state.durable) {
+        const stored = await persistLocalFile(name, kind.mime);
+        if (stored.storageKey) { item.storageKey = stored.storageKey; item.url = stored.url; item.storedOn = stored.storedOn; }
+      }
       gallery.unshift(item);
       gallery = gallery.slice(0, 200);
       saveGallery();
       log('uploaded', name, `${size.width}x${size.height}`, buf.length, 'bytes');
       return sendJson(res, 201, { image: item });
+    }
+
+    // ── موديلات الاستوديو بقدراتها (اللي الواجهة بتبني منها الكنترولز) ──
+    if (pathname === '/api/models' && req.method === 'GET') {
+      return sendJson(res, 200, {
+        freeMode: FREE_MODE,
+        updatedAt: registry.updatedAt,
+        statusVocabulary: registry.statusVocabulary,
+        statusMeaning: registry.statusMeaning || {},
+        availability: AVAILABILITY,
+        presets: enhanceLib.listPresets(),
+        aspects: Object.keys(ASPECTS),
+        models: studioModelList(),
+      });
+    }
+
+    if (pathname === '/api/presets' && req.method === 'GET') {
+      return sendJson(res, 200, { updatedAt: enhanceLib.PRESETS.updatedAt || null, presets: enhanceLib.listPresets() });
+    }
+
+    // تحسين البرومبت — قواعد محلية، بدون أي API خارجي
+    if (pathname === '/api/enhance' && req.method === 'POST') {
+      const body = await readBody(req);
+      const out = enhanceLib.enhance(String(body.prompt || ''), String(body.preset || ''), {
+        video: body.mode !== 'image',
+      });
+      return sendJson(res, 200, out);
     }
 
     // ── سجل الموديلات ──
@@ -1402,14 +1637,17 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/generate' && req.method === 'POST') {
       const body = await readBody(req);
-      const type = ['image', 'video', 'motion'].includes(body.type) ? body.type : 'image';
+      const isStill = body.type === 'image';
       let prompt = String(body.prompt || '').trim();
+      const negativePrompt = String(body.negativePrompt || '').trim().slice(0, 800);
+      if (prompt.length > 2000) return sendJson(res, 400, { error: 'البرومبت طويل جدًا (2000 حرف كحد أقصى)', code: 'prompt_long' });
 
       // صورة مرجعية / أول فريم (جاية من /api/upload)
       let sourceImage = null;
-      if (body.sourceId) {
-        const src = gallery.find((g) => g.id === String(body.sourceId));
-        if (!src) return sendJson(res, 404, { error: 'الصورة المرفوعة مش موجودة — ارفعها تاني' });
+      const sourceId = body.sourceId ? String(body.sourceId).slice(0, 80) : '';
+      if (sourceId) {
+        const src = gallery.find((g) => g.id === sourceId);
+        if (!src) return sendJson(res, 404, { error: 'الصورة المرفوعة مش موجودة — ارفعها تاني', code: 'source_missing' });
         const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
         const host = req.headers.host || `localhost:${PORT}`;
         sourceImage = {
@@ -1421,75 +1659,146 @@ const server = http.createServer(async (req, res) => {
         };
       }
 
-      // مع صورة مرجعية: البرومبت اختياري في الحركة/الفيديو (مطلوب للتوليد من نص)
-      if (!sourceImage || type === 'image') {
-        if (prompt.length < 3) return sendJson(res, 400, { error: 'البرومبت قصير جدًا' });
-      }
-      if (prompt.length > 2000) return sendJson(res, 400, { error: 'البرومبت طويل جدًا (2000 حرف كحد أقصى)' });
-      if (!prompt) {
-        prompt = type === 'video' ? 'subtle natural motion, cinematic camera move' : 'حركة سينمائية من صورة مرفوعة';
-      }
-
-      const aspect = ASPECTS[body.aspect] ? body.aspect : '1:1';
-      // الجودة: للحركة المحلية 480p/720p/1080p، وللمزوّد حسب اللي بيدعمه
-      const modelDef = type === 'video' ? modelById(body.provider) : null;
-      const allowedRes = type === 'motion' ? Object.keys(MOTION_RESOLUTIONS) : (modelDef && modelDef.resolutions) || [];
-      let resolution = String(body.resolution || '').trim();
-      if (resolution && allowedRes.length && !allowedRes.includes(resolution)) {
-        return sendJson(res, 400, { error: `الجودة «${resolution}» مش متاحة هنا. المتاح: ${allowedRes.join(' / ')}` });
-      }
-      if (!resolution) resolution = type === 'motion' ? MOTION_RESOLUTION_DEFAULT : '';
-
-      const seed = Number.isFinite(Number(body.seed)) && Number(body.seed) > 0 ? Math.floor(Number(body.seed)) : null;
-
-      // التخزين الدائم لو متظبط وواقع: نفشل بوضوح بدل ما نرجع للقرص المؤقت في السر
       if (storage.state.durable && storage.state.healthy === false) {
         return sendJson(res, 503, {
-          error: 'التخزين الدائم مش متاح دلوقتي، فمش هنسجّل الفيديو في مكان بيتمسح. ' + (storage.state.error || ''),
+          error: 'التخزين الدائم مش متاح دلوقتي، فمش هنسجّل الملف في مكان بيتمسح. ' + (storage.state.error || ''),
           code: 'storage_unavailable',
-          hint: 'راجع إعدادات S3 في متغيرات البيئة (endpoint / bucket / keys) أو شيل STORAGE_DRIVER=s3 مؤقتًا.',
+          hint: 'راجع إعدادات التخزين في متغيرات البيئة.',
         });
       }
 
-      // FREE MODE: ممنوع أي موديل مدفوع يوصل للمزوّد (بيتفحص قبل أي إرسال)
-      // قافل بالافتراض: أي provider مش معروف في السجل بيتقفل، مش بيعدّي
-      if (type === 'video' && !modelDef && FREE_MODE) {
+      // ── صورة من نص (المزوّد المجاني) ──
+      if (isStill) {
+        if (prompt.length < 3) return sendJson(res, 400, { error: 'البرومبت قصير جدًا', code: 'prompt_short' });
+        const aspect = ASPECTS[body.aspect] ? body.aspect : '1:1';
+        const job = createJob({
+          type: 'image',
+          kind: 'image',
+          prompt,
+          aspect,
+          width: ASPECTS[aspect].w,
+          height: ASPECTS[aspect].h,
+          model: body.model ? String(body.model).slice(0, 120) : null,
+          seed: Number.isFinite(Number(body.seed)) && Number(body.seed) > 0 ? Math.floor(Number(body.seed)) : null,
+          count: 1,
+          countIndex: 0,
+        });
+        enqueue(job);
+        return sendJson(res, 202, { jobs: [publicJob(job)], batchId: job.id });
+      }
+
+      // ── فيديو: كل باراميتر بيتحقق من قدرات الموديل المسجّلة، مش من تخمين ──
+      const modelId = String(body.provider || 'motion').slice(0, 40);
+      const def = modelById(modelId);
+      if (!def) {
         return sendJson(res, 400, {
-          error: `الموديل «${String(body.provider || '').slice(0, 40)}» مش في سجل الموديلات، فمش هنبعته لمزوّد في FREE MODE.`,
-          code: 'unknown_provider',
-          hint: 'استخدم «حركة سينمائية» المجانية، أو اختار موديل ظاهر في صفحة موديلات الفيديو.',
+          error: `الموديل «${modelId}» مش في سجل الموديلات، فمش هيتبعت لأي مزوّد.`,
+          code: 'unknown_model',
+          hint: 'اختار موديل من صفحة «موديلات الفيديو».',
         });
       }
-      if (type === 'video' && modelDef && FREE_MODE && !modelDef.free) {
-        const reg = registryById(modelDef.registryId);
-        const why = reg && reg.costNote ? reg.costNote : { ar: 'موديل مدفوع', en: 'Paid model' };
+      const reg = registryById(def.registryId);
+      const params = studioParams(reg);
+      const availability = availabilityOf(def, reg, params);
+      if (availability !== 'usable') {
         return sendJson(res, 403, {
-          error: `FREE MODE شغّال، فـ${modelDef.label} مش هيتبعت للمزوّد. ${why.ar}`,
-          code: 'free_mode_block',
-          model: modelDef.id,
+          error: whyNotUsable(def, reg),
+          code: availability,
+          model: def.id,
           registryStatus: reg ? reg.status : null,
-          hint: 'اقفل FREE MODE (FREE_MODE=0) لو عايز تسمح بالموديلات المدفوعة.',
         });
       }
 
-      const job = createJob({
-        type,
-        kind: type,
-        prompt,
-        aspect,
-        width: body.width ? Number(body.width) : ASPECTS[aspect].w,
-        height: body.height ? Number(body.height) : ASPECTS[aspect].h,
-        model: body.model ? String(body.model).slice(0, 120) : null,
-        provider: body.provider ? String(body.provider).slice(0, 40) : null,
-        seed,
-        duration: Number(body.duration) || 5,
-        resolution: resolution || null,
-        sourceId: body.sourceId ? String(body.sourceId).slice(0, 80) : null,
-        sourceImage,
-      });
+      const mode = body.mode === 'image-to-video' || (!body.mode && sourceImage) ? 'image-to-video' : 'text-to-video';
+      if (!params.modes.includes(mode)) {
+        return sendJson(res, 400, { error: `${def.label} مش بيدعم النمط ده.`, code: 'unsupported_mode', allowed: params.modes });
+      }
+      if (mode === 'image-to-video' && !sourceImage) {
+        return sendJson(res, 400, { error: 'ارفع صورة الأول عشان نمشي على نمط صورة ← فيديو.', code: 'missing_source' });
+      }
+      if (mode === 'text-to-video' && prompt.length < 3) {
+        return sendJson(res, 400, { error: 'البرومبت قصير جدًا', code: 'prompt_short' });
+      }
+      if (!prompt) prompt = 'subtle natural motion, cinematic camera move';
 
-      enqueue(job);
-      return sendJson(res, 202, { job: publicJob(job) });
+      const aspect = String(body.aspect || '');
+      if (aspect && aspect !== 'auto' && params.aspectRatios.length && !params.aspectRatios.includes(aspect)) {
+        return sendJson(res, 400, {
+          error: `نسبة الأبعاد «${aspect}» مش مدعومة في ${def.label}. المتاح: ${params.aspectRatios.join(' / ')}`,
+          code: 'unsupported_aspect',
+          allowed: params.aspectRatios,
+        });
+      }
+      const resolution = String(body.resolution || '');
+      if (resolution && params.resolutions.length && !params.resolutions.includes(resolution)) {
+        return sendJson(res, 400, {
+          error: `الجودة «${resolution}» مش مدعومة في ${def.label}. المتاح: ${params.resolutions.join(' / ')}`,
+          code: 'unsupported_resolution',
+          allowed: params.resolutions,
+        });
+      }
+      const duration = Number(body.duration) || (params.duration ? params.duration.default : 5);
+      if (params.duration && (duration < params.duration.min || duration > params.duration.max)) {
+        return sendJson(res, 400, {
+          error: `المدة المسموحة في ${def.label}: ${params.duration.min}–${params.duration.max} ثانية`,
+          code: 'unsupported_duration',
+        });
+      }
+      const fps = Number(body.fps) || params.frameRates[0] || 30;
+      if (body.fps && params.frameRates.length && !params.frameRates.includes(Number(body.fps))) {
+        return sendJson(res, 400, { error: `معدل الإطارات «${body.fps}» مش مدعوم. المتاح: ${params.frameRates.join(' / ')}`, code: 'unsupported_fps' });
+      }
+      if (negativePrompt && !params.negativePrompt) {
+        return sendJson(res, 400, { error: `${def.label} مش بيدعم البرومبت السلبي، فمش هبعته.`, code: 'unsupported_negative' });
+      }
+      if (body.audio && !params.audio) {
+        return sendJson(res, 400, { error: `${def.label} مش بيطلّع صوت.`, code: 'unsupported_audio' });
+      }
+      const camera = String(body.camera || '');
+      if (camera && params.cameraPresets.length && !params.cameraPresets.includes(camera)) {
+        return sendJson(res, 400, {
+          error: `حركة الكاميرا «${camera}» مش مدعومة. المتاح: ${params.cameraPresets.join(' / ')}`,
+          code: 'unsupported_camera',
+          allowed: params.cameraPresets,
+        });
+      }
+      const style = String(body.style || '');
+      if (style && params.stylePresets.length && !params.stylePresets.includes(style)) {
+        return sendJson(res, 400, { error: `البريست «${style}» مش متاح للموديل ده.`, code: 'unsupported_style' });
+      }
+      const count = Math.min(params.count.max, Math.max(params.count.min, Number(body.count) || 1));
+      const seed = Number.isFinite(Number(body.seed)) && Number(body.seed) > 0 ? Math.floor(Number(body.seed)) : null;
+      const batchId = uid('batch_');
+
+      const created = [];
+      for (let i = 0; i < count; i++) {
+        created.push(createJob({
+          type: 'video',
+          kind: 'video',
+          provider: def.id,
+          model: def.label,
+          mode,
+          prompt,
+          negativePrompt: params.negativePrompt ? negativePrompt : null,
+          aspect: aspect || 'auto',
+          resolution: resolution || null,
+          duration,
+          fps,
+          camera: camera || null,
+          style: style || null,
+          audio: Boolean(body.audio && params.audio),
+          seed,
+          sourceImage,
+          sourceId: sourceId || null,
+          count,
+          countIndex: i,
+          batchId,
+          enhanced: Boolean(body.enhanced),
+        }));
+      }
+      const jobsOut = created.map(publicJob);
+      created.forEach(enqueue);
+      return sendJson(res, 202, { jobs: jobsOut, batchId });
     }
 
     if (pathname.startsWith('/api/jobs/') && req.method === 'GET') {

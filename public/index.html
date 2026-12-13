@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>OpenVideo Studio — free-first AI video</title>
-<meta name="description" content="You Scene — استوديو توليد صور وفيديو بالذكاء الاصطناعي. صور مجانية بدون مفتاح، حركة سينمائية من صورتك، وفيديو AI عبر مزوّدين بمفتاح." />
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='26' fill='%2317181c'/%3E%3Ctext x='50' y='64' font-family='Helvetica,Arial' font-size='38' font-weight='700' fill='%23ffffff' text-anchor='middle'%3EYS%3C/text%3E%3C/svg%3E" />
+<title>OpenVideo Studio — استوديو توليد الفيديو</title>
+<meta name="description" content="OpenVideo Studio — استوديو توليد فيديو free-first: كنترولز كاملة، تحسين برومبت محلي، مكتبة دائمة، وسجل موديلات بحالة وتاريخ تحقق لكل موديل." />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='26' fill='%2317181c'/%3E%3Ctext x='50' y='64' font-family='Helvetica,Arial' font-size='34' font-weight='700' fill='%23ffffff' text-anchor='middle'%3EOV%3C/text%3E%3C/svg%3E" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@300;400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="/styles.css?v=1.2.0" />
+<link rel="stylesheet" href="/styles.css?v=1.3.0" />
 </head>
 <body>
 <div class="shell">
@@ -27,144 +27,191 @@
     </div>
   </header>
 
-
-
   <main class="main">
+    <!-- ══════════════ الاستوديو ══════════════ -->
     <section id="page-studio" class="page">
-    <div class="studio-bar">
-      <div class="tabs" id="tabs" role="tablist">
-        <button class="tab active" data-mode="motion" role="tab" data-i18n="tab.motion">حركة سينمائية · مجاني</button>
-        <button class="tab" data-mode="image" role="tab" data-i18n="tab.image">صورة من نص · مجاني</button>
-        <button class="tab" data-mode="video" role="tab" data-i18n="tab.video">فيديو AI · متقدم</button>
+      <div class="studio-bar">
+        <div class="tabs" id="studioTabs" role="tablist">
+          <button class="tab active" data-kind="video" role="tab" data-i18n="kind.video">فيديو</button>
+          <button class="tab" data-kind="image" role="tab" data-i18n="kind.image">صورة من نص</button>
+        </div>
+        <span class="pill" id="providerPill"><i class="dot"></i><span>…</span></span>
       </div>
-      <span class="pill" id="providerPill"><i class="dot"></i><span>بيتحمّل…</span></span>
-    </div>
-    <header class="hero">
-      <span class="free-badge"><i class="dot"></i>مجاني 100% — من غير مفتاح ولا تسجيل</span>
-      <h2>فكرتك تطلع <span class="grad">مشهد</span>.</h2>
-      <p class="sub">ارفع صورة أو اكتب الفكرة، وطلّع مشهد متحرك مجانًا. مفيش مفتاح ولا اشتراك مطلوب — مزوّدين الفيديو المدفوعين اختياريين ومخفيين في «متقدم».</p>
-    </header>
 
-    <section class="card composer">
-      <div class="composer-head">
-        <span class="composer-title">وصف المشهد <span class="opt">اختياري لو رفعت صورة</span></span>
-        <span class="count" id="count">0 / 2000</span>
-      </div>
-      <textarea id="prompt" maxlength="2000" rows="4"
-        placeholder="مثال: فيلا في الشيخ زايد وقت الغروب، حديقة لاندسكيب مع رشاشات ري، نخيل، إضاءة سينمائية دافئة، تفاصيل عالية 8k…"></textarea>
-
-      <div class="attach">
-        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="ارفع صورة مرجعية">
-          <input type="file" id="fileInput" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" hidden />
-          <div class="dz-empty" id="dzEmpty">
-            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20.5 11.5 12 20a5 5 0 0 1-7-7l8-8a3.5 3.5 0 0 1 5 5l-8 8a2 2 0 0 1-3-3l7-7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            <span><b>صورة مرجعية</b> — اسحبها هنا أو اضغط للاختيار</span>
-            <em class="dz-sub" id="uploadNote">JPG · PNG · WebP حتى 10 ميجا</em>
-          </div>
-          <div class="dz-preview" id="dzPreview" hidden>
-            <img id="previewImg" alt="معاينة الصورة المرفوعة" />
-            <div class="dz-side">
-              <span class="dz-meta" id="previewMeta"></span>
-              <span class="dz-hint">هتتستخدم كأول فريم للحركة أو الفيديو</span>
+      <div class="studio-grid">
+        <section class="card composer">
+          <div class="row-model" id="rowModel">
+            <div class="field grow">
+              <label data-i18n="label.model">الموديل</label>
+              <select id="modelSelect"></select>
             </div>
-            <button type="button" class="btn sm" id="uploadMotion">حركة من الصورة</button>
-            <button type="button" class="dz-remove" id="removeUpload" aria-label="شيل الصورة">×</button>
+            <div class="field" id="modeField">
+              <label data-i18n="label.mode">النمط</label>
+              <div class="seg" id="modeSeg"></div>
+            </div>
           </div>
-          <div class="dz-progress" id="dzProgress" hidden><span></span></div>
-        </div>
+
+          <div class="composer-head">
+            <span class="composer-title" data-i18n="label.prompt">وصف المشهد</span>
+            <span class="count" id="count">0 / 2000</span>
+          </div>
+          <textarea id="prompt" maxlength="2000" rows="4" placeholder="مثال: فيلا في الشيخ زايد وقت الغروب، حديقة لاندسكيب مع رشاشات ري، نخيل، إضاءة دافئة…"></textarea>
+
+          <div class="prompt-tools">
+            <button class="btn accent" id="enhanceBtn" type="button" data-i18n="btn.enhance">✨ حسّن البرومبت</button>
+            <select id="presetSelect" class="mini-select" title="بريست التحسين"></select>
+            <button class="btn ghost" id="undoEnhance" type="button" hidden data-i18n="btn.undoEnhance">رجّع الأصلي</button>
+          </div>
+
+          <div class="enhance-panel" id="enhancePanel" hidden>
+            <div class="ep-head">
+              <b data-i18n="enhance.title">نسخة محسّنة — راجعها قبل ما تستخدمها</b>
+              <span class="muted" id="enhancePresetLabel"></span>
+            </div>
+            <textarea id="enhanceOut" rows="4" readonly></textarea>
+            <div class="ep-added" id="enhanceAdded"></div>
+            <div class="ep-neg" id="enhanceNeg" hidden></div>
+            <div class="ep-actions">
+              <button class="btn accent" id="applyEnhance" type="button" data-i18n="btn.useIt">استخدم النسخة دي</button>
+              <button class="btn ghost" id="closeEnhance" type="button" data-i18n="btn.close">اقفل</button>
+            </div>
+          </div>
+
+          <div class="field" id="negativeField" hidden>
+            <label data-i18n="label.negative">البرومبت السلبي <span class="opt">اللي مش عايزه يظهر</span></label>
+            <textarea id="negativePrompt" rows="2" maxlength="800"></textarea>
+          </div>
+
+          <div class="attach" id="attach">
+            <div class="dropzone" id="dropzone" tabindex="0" role="button">
+              <input type="file" id="fileInput" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" hidden />
+              <div class="dz-empty" id="dzEmpty">
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20.5 11.5 12 20a5 5 0 0 1-7-7l8-8a3.5 3.5 0 0 1 5 5l-8 8a2 2 0 0 1-3-3l7-7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span id="dzLabel"><b>صورة مرجعية</b> — اسحبها هنا أو اضغط للاختيار</span>
+                <em class="dz-sub" id="uploadNote">JPG · PNG · WebP حتى 10 ميجا</em>
+              </div>
+              <div class="dz-preview" id="dzPreview" hidden>
+                <img id="previewImg" alt="" />
+                <div class="dz-side">
+                  <span class="dz-meta" id="previewMeta"></span>
+                  <span class="dz-hint" id="previewHint"></span>
+                </div>
+                <button type="button" class="dz-remove" id="removeUpload" aria-label="شيل الصورة">×</button>
+              </div>
+              <div class="dz-progress" id="dzProgress" hidden><span></span></div>
+            </div>
+          </div>
+
+          <div class="params" id="params">
+            <div class="field" id="fDuration">
+              <label data-i18n="label.duration">المدة</label>
+              <div class="range-row">
+                <input type="range" id="durationRange" min="2" max="15" step="1" value="5" />
+                <output id="durationOut">5s</output>
+              </div>
+            </div>
+            <div class="field" id="fResolution">
+              <label data-i18n="label.resolution">الجودة</label>
+              <div class="seg" id="resSeg"></div>
+            </div>
+            <div class="field" id="fAspect">
+              <label data-i18n="label.aspect">نسبة الأبعاد</label>
+              <div class="seg" id="aspectSeg"></div>
+            </div>
+            <div class="field" id="fFps">
+              <label data-i18n="label.fps">الإطارات/ث</label>
+              <div class="seg" id="fpsSeg"></div>
+            </div>
+            <div class="field" id="fCamera">
+              <label data-i18n="label.camera">حركة الكاميرا</label>
+              <select id="cameraSelect"></select>
+            </div>
+            <div class="field" id="fStyle">
+              <label data-i18n="label.style">البريست البصري</label>
+              <select id="styleSelect"></select>
+            </div>
+            <div class="field" id="fAudio">
+              <label data-i18n="label.audio">صوت</label>
+              <button class="toggle" id="audioToggle" type="button" aria-pressed="false"><span></span></button>
+            </div>
+            <div class="field" id="fCount">
+              <label data-i18n="label.count">عدد النسخ</label>
+              <div class="stepper">
+                <button type="button" id="countMinus">−</button>
+                <output id="countOut">1</output>
+                <button type="button" id="countPlus">+</button>
+              </div>
+            </div>
+            <div class="field" id="fSeed">
+              <label>Seed <span class="opt">اختياري</span></label>
+              <input id="seed" type="number" min="1" step="1" placeholder="عشوائي" />
+            </div>
+          </div>
+
+          <div class="gen-row">
+            <button class="primary" id="generate"><span class="label">ولّد</span></button>
+            <span class="hint" id="hint"></span>
+          </div>
+        </section>
+
+        <aside class="card side" id="sideCard">
+          <h3 data-i18n="side.title">اللي الموديل ده بيدعمه فعلًا</h3>
+          <ul class="cap-list" id="capList"></ul>
+          <p class="side-note" id="sideWhy"></p>
+        </aside>
       </div>
 
-      <div class="chips" id="styles">
-        <button class="chip" data-suffix=", cinematic lighting, ultra detailed, 8k, photorealistic">سينمائي</button>
-        <button class="chip" data-suffix=", luxury architectural photography, golden hour, wide angle">معماري فخم</button>
-        <button class="chip" data-suffix=", soft portrait lighting, shallow depth of field, 85mm lens">بورتريه</button>
-        <button class="chip" data-suffix=", 3d render, octane, glossy materials, studio lighting">3D</button>
-        <button class="chip" data-suffix=", anime style, vibrant colors, detailed background">أنمي</button>
-        <button class="chip" data-suffix=", neon cyberpunk, volumetric fog, dramatic rim light">نيون</button>
-        <button class="chip" data-suffix=", minimal clean product shot, seamless background">منتج</button>
-      </div>
+      <section class="results" id="results"></section>
 
-      <div class="controls">
-        <div class="field">
-          <label>المقاس</label>
-          <div class="seg" id="aspects"></div>
+      <section class="gallery" id="gallery">
+        <div class="section-head">
+          <h3 data-i18n="gallery.title">أحدث الأعمال</h3>
+          <a class="mini-link" href="#library" data-i18n="gallery.all">كل المكتبة ←</a>
         </div>
-        <div class="field">
-          <label>الجودة</label>
-          <div class="seg" id="resolutions"></div>
-        </div>
-        <div class="field">
-          <label>الموديل</label>
-          <select id="model"></select>
-        </div>
-        <div class="field">
-          <label>Seed <span class="opt">اختياري</span></label>
-          <input id="seed" type="number" min="1" step="1" placeholder="عشوائي" />
-        </div>
-        <div class="field" id="videoProviderField" hidden>
-          <label>موديل الفيديو <span class="opt">اختياري · بمفتاح</span></label>
-          <select id="videoProvider"></select>
-          <p class="field-note" id="keyNote" hidden></p>
-        </div>
-        <button class="primary" id="generate">
-          <span class="label">ولّد صورة</span>
-          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 19V5m0 0-6 6m6-6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>
-      </div>
-      <p class="res-note" id="resNote" hidden></p>
-      <p class="hint" id="modeHint">المزوّد المجاني بيسمح بصورة كل 45 ثانية — الاستوديو بيمشي بالدور لوحده.</p>
+        <div class="grid" id="grid"></div>
+        <p class="empty" id="empty" data-i18n="gallery.empty">لسه مفيش حاجة هنا.</p>
+      </section>
     </section>
 
-    <section class="card result" id="resultCard" hidden>
-      <div class="result-head">
-        <div class="status" id="statusText">في الانتظار…</div>
-        <div class="timer" id="timer" hidden></div>
-      </div>
-      <div class="progress" id="progressBar"><span></span></div>
-      <div class="result-body" id="resultBody"></div>
-    </section>
-
-    <section class="gallery" id="gallery">
-      <div class="section-head">
-        <h3>أحدث الأعمال</h3>
-        <span class="muted" id="galleryCount"></span>
-      </div>
-      <div class="grid" id="grid"></div>
-      <p class="empty" id="empty">لسه مفيش حاجة هنا. اكتب برومبت واضغط «ولّد»، أو ارفع صورة وابدأ منها.</p>
-    </section>
-
-    </section>
-
+    <!-- ══════════════ المكتبة ══════════════ -->
     <section id="page-library" class="page" hidden>
       <header class="page-head">
         <h2 data-i18n="library.title">المكتبة</h2>
-        <p class="sub" data-i18n="library.sub">كل اللي اتولّد على السيرفر ده. القرص مؤقت على الخطة المجانية، فالتخزين الدائم لسه محتاج إعداد.</p>
+        <p class="sub" data-i18n="library.sub">كل ملف اتولّد، بحالته الحقيقية وبياناته وإعداداته.</p>
       </header>
       <div class="storage-note" id="storageNote"></div>
-      <div class="grid" id="libraryGrid"></div>
-      <p class="empty" id="libraryEmpty" data-i18n="library.empty">لسه مفيش فيديوهات. ابدأ من الاستوديو.</p>
+      <div class="filters" id="libraryFilters">
+        <button class="chip on" data-filter="all" data-i18n="filter.all">الكل</button>
+        <button class="chip" data-filter="video" data-i18n="filter.video">فيديو</button>
+        <button class="chip" data-filter="image" data-i18n="filter.image">صور</button>
+      </div>
+      <div class="grid library-grid" id="libraryGrid"></div>
+      <p class="empty" id="libraryEmpty" data-i18n="library.empty">لسه مفيش ملفات.</p>
     </section>
 
+    <!-- ══════════════ الموديلات ══════════════ -->
     <section id="page-models" class="page" hidden>
       <header class="page-head">
-        <h2 data-i18n="models.title">موديلات الفيديو</h2>
-        <p class="sub" data-i18n="models.sub">سجل من ملف بيانات (data/models.json) — بيتحدّث من غير ما نعيد بناء الموقع. الحالة وتاريخ آخر تحقق لكل موديل.</p>
+        <h2 data-i18n="models.title">موديلات الفيديو المجانية والمتاحة</h2>
+        <p class="sub" data-i18n="models.sub">السجل من ملف بيانات، وكل موديل بحالته وتاريخ آخر تحقق وسبب عدم توفّره.</p>
       </header>
+      <p class="truth-note" id="truthNote"></p>
       <div class="legend" id="statusLegend"></div>
       <div class="models" id="modelsList"></div>
     </section>
 
+    <!-- ══════════════ الإعدادات ══════════════ -->
     <section id="page-settings" class="page" hidden>
       <header class="page-head">
         <h2 data-i18n="settings.title">الإعدادات</h2>
-        <p class="sub" data-i18n="settings.sub">حالة النظام: FREE MODE، التخزين، وسجل الموديلات.</p>
+        <p class="sub" data-i18n="settings.sub">حالة النظام: FREE MODE، التخزين، والسجل.</p>
       </header>
       <div class="card pad" id="settingsBody"></div>
     </section>
 
     <footer class="foot">
-      <span>You Scene · استوديو التوليد البصري</span>
-      <span class="muted">الصور: Pollinations (مجاني) · الحركة: ffmpeg محلي · الفيديو: Replicate / fal.ai (بمفتاح)</span>
+      <span>OpenVideo Studio · استوديو التوليد البصري</span>
+      <span class="muted" id="footNote"></span>
     </footer>
   </main>
 </div>
@@ -175,13 +222,17 @@
     <div id="lbMedia"></div>
     <div class="lb-bar">
       <p id="lbPrompt"></p>
-      <a class="primary small" id="lbDownload" download>تحميل</a>
+      <div class="lb-meta" id="lbMeta"></div>
+      <div class="lb-actions">
+        <a class="btn gold" id="lbDownload" download data-i18n="btn.download">تحميل</a>
+        <button class="btn danger" id="lbDelete" type="button" data-i18n="btn.delete">امسح</button>
+      </div>
     </div>
   </div>
 </div>
 
 <div class="toast" id="toast" hidden></div>
 
-<script src="/app.js?v=1.2.0"></script>
+<script src="/app.js?v=1.3.0"></script>
 </body>
 </html>
